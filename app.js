@@ -37,7 +37,7 @@
     const id = champs.get(slug(name));
     if (!id) return '';
     const src = kind === 'icon' ? `${DD}${window.CHAMPION_VERSION}/img/champion/${id}.png` : `${DD}img/champion/${kind}/${id}_0.jpg`;
-    return `<img src="${src}" alt="" ${kind === 'splash' ? '' : 'loading="lazy"'} />`;
+    return `<img src="${src}" alt="" ${kind === 'splash' || kind === 'centered' ? '' : 'loading="lazy"'} />`;
   }
   // Görsel yüklenemezse alttaki renk ve baş harfler görünsün.
   document.addEventListener('error', (e) => e.target.tagName === 'IMG' && e.target.remove(), true);
@@ -335,14 +335,17 @@
       </div>
       <div class="duel-bar"><div class="wrap">
         <p>${m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Maç saati yakında belli olacak'}</p>
-        <div class="count" id="count" data-at="${m.date ? time(m) : ''}"></div>
+        ${preseason() ? '<button type="button" class="btn btn-quiet" id="playIntroBtn">Tanıtımı izle</button>' : ''}
+        <div class="count" data-at="${m.date ? time(m) : ''}"></div>
       </div></div>`;
     tick();
   }
 
   function tick() {
-    const box = $('count');
-    if (!box || !box.dataset.at) return;
+    document.querySelectorAll('.count[data-at]').forEach(tickBox);
+  }
+  function tickBox(box) {
+    if (!box.dataset.at) return;
     const left = Number(box.dataset.at) - Date.now();
     if (left <= 0) {
       box.textContent = left > -3 * 36e5 ? 'Maç saati geldi!' : 'Sonuç bekleniyor';
@@ -350,6 +353,91 @@
     }
     const parts = [[Math.floor(left / DAY), 'gün'], [Math.floor(left / 36e5) % 24, 'saat'], [Math.floor(left / 6e4) % 60, 'dk'], [Math.floor(left / 1e3) % 60, 'sn']];
     box.innerHTML = parts.map(([n, u]) => `<span><b>${n}</b>${u}</span>`).join('');
+  }
+
+  /* ---------- Lig başlayana kadar oynayan tanıtım ---------- */
+  const firstMatch = () => state.matches.filter((m) => m.date).sort((a, b) => time(a) - time(b))[0];
+  function preseason() {
+    const first = firstMatch();
+    return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId) && (!first || time(first) > Date.now());
+  }
+
+  let introRun = 0;
+  async function playIntro() {
+    const box = $('intro');
+    const stage = $('introStage');
+    if (box.open || document.querySelector('dialog[open]')) return;
+    const run = ++introRun;
+    const live = () => run === introRun && box.open;
+    const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+    const cast = [...state.players];
+    // Kalabalık kadroda sahneler kısalır, tanıtım uzayıp sıkmaz.
+    const beat = Math.max(1300, Math.min(2300, 20000 / cast.length));
+    // Dik ekranda şampiyonu ortalayan görsel kullanılır.
+    const art = innerHeight > innerWidth ? 'centered' : 'splash';
+    const first = firstMatch();
+    const { title, season } = state.settings;
+
+    const scene = (html, cls = '', style = '') => {
+      const el = document.createElement('div');
+      el.className = `scene ${cls}`;
+      el.style.cssText = style;
+      el.innerHTML = html;
+      stage.append(el);
+      // Yeni sahne öncekinin üstünü kapladıktan sonra eskiyi kaldır.
+      setTimeout(() => { while (el.isConnected && el.previousElementSibling) el.previousElementSibling.remove(); }, 750);
+      return el;
+    };
+    const ready = cast.map((p) => {
+      const src = champImg(p.main, art).match(/src="([^"]+)"/)?.[1];
+      if (!src) return null;
+      const img = new Image();
+      img.src = src;
+      return Promise.race([img.decode().catch(() => {}), wait(2500)]);
+    });
+
+    stage.innerHTML = '';
+    $('introBars').innerHTML = cast.map(() => '<i></i>').join('');
+    $('introBars').style.setProperty('--beat', `${beat}ms`);
+    $('introClose').textContent = 'Geç';
+    box.showModal();
+
+    scene(`<div class="intro-title"><p>${esc(season)}</p><h2>${esc(title)}</h2><svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path class="ink" pathLength="1" d="M3 8C40 3 90 3 130 5s50 3 67-1" /></svg><p>${cast.length} oyuncu, tek şampiyon</p></div>`, 'opening');
+    await wait(2300);
+
+    for (let i = 0; i < cast.length; i++) {
+      await ready[i];
+      if (!live()) return;
+      const p = cast[i];
+      scene(`${champImg(p.main, art)}
+        <div class="intro-player">
+          ${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}
+          <strong>${esc(p.name)}</strong>
+          <span>${esc([p.main, p.riotId].filter(Boolean).join(', '))}</span>
+        </div>`, i % 2 ? 'red' : 'blue');
+      $('introBars').children[i].className = 'on';
+      await wait(beat);
+      if (!live()) return;
+    }
+
+    scene(`<div class="lineup">${cast.map((p, i) => `<div style="--c:${p.color};--i:${i}">${champImg(p.main, 'loading').replace('loading="lazy"', '')}<b>${esc(p.name)}</b></div>`).join('')}</div>
+      <div class="intro-end"><h2>${first ? 'Lig başlıyor' : 'Lig yakında başlıyor'}</h2>
+        ${first ? `<p>${fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p><div class="count" data-at="${time(first)}"></div>` : ''}</div>`, 'finale');
+    $('introClose').textContent = 'Siteye gir';
+    tick();
+    await wait(9000);
+    if (live()) box.close();
+  }
+
+  // Her ziyarette bir kez, sadece ana sayfada kendiliğinden oynar.
+  function autoIntro() {
+    const key = 'analiz_masasi_intro';
+    if ($('page-ana').hidden || !preseason() || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, '1');
+    } catch { return; }
+    playIntro();
   }
 
   function renderTicker(rows) {
@@ -607,6 +695,13 @@
     });
     $('playerFilter').addEventListener('change', (e) => { playerFilter = e.target.value; renderFixtures(); });
 
+    $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); });
+    $('introClose').addEventListener('click', () => $('intro').close());
+    $('intro').addEventListener('close', () => {
+      introRun++;
+      $('introStage').innerHTML = '';
+      route(); // ana sayfa giriş animasyonuyla açılsın
+    });
     $('openAdminBtn').addEventListener('click', openAdmin);
     $('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -844,5 +939,6 @@
     renderSite();
     route();
     bind();
+    autoIntro();
   })();
 })();
