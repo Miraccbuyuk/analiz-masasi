@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ANALİZ MASASI | LoL 1v1</title>
+  <meta name="description" content="Arkadaşlar arası League of Legends 1v1 turnuvası: fikstür, sonuçlar ve puan durumu." />
+  <meta name="theme-color" content="#15131c" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2315131c'/%3E%3Cpath d='M6 17c0-7 6-11 12-10s9 7 7 12-9 7-14 5-6-5-4-9' fill='none' stroke='%23ffe04a' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;1,700;1,800&family=Barlow:wght@400;500;600;700&family=Caveat:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a href="#/" class="brand">
+        <span id="navTitle">ANALİZ MASASI</span>
+        <svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path class="ink" pathLength="1" d="M3 8C40 3 90 3 130 5s50 3 67-1" /></svg>
+      </a>
+      <nav class="nav" aria-label="Sayfalar">
+        <a href="#/" data-route="ana">Ana Sayfa</a>
+        <a href="#/fikstur" data-route="fikstur">Fikstür</a>
+        <a href="#/puan-durumu" data-route="puan-durumu">Puan Durumu</a>
+        <a href="#/oyuncular" data-route="oyuncular">Oyuncular</a>
+      </nav>
+      <button id="openAdminBtn" class="btn btn-quiet" type="button">Moderatör</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="page" id="page-ana" hidden>
+      <div id="banner"></div>
+      <div id="ticker"></div>
+      <div class="wrap home-grid">
+        <div>
+          <div class="sub-head"><h2>Puan durumu</h2><a href="#/puan-durumu">Tamamı</a></div>
+          <div id="homeStandings"></div>
+        </div>
+        <div>
+          <div class="sub-head"><h2>Son maçlar</h2><a href="#/fikstur">Tamamı</a></div>
+          <div id="homeResults"></div>
+          <div class="sub-head sub-head-gap"><h2>Sıradaki maçlar</h2><a href="#/fikstur">Fikstür</a></div>
+          <div id="homeUpcoming"></div>
+        </div>
+      </div>
+      <div class="wrap rules">
+        <p id="subtitleText" class="rules-lead"></p>
+        <p id="rulesText"></p>
+      </div>
+    </section>
+
+    <section class="page wrap" id="page-fikstur" hidden>
+      <div class="page-head">
+        <h1>Fikstür</h1>
+        <div class="filters">
+          <div class="segmented" role="group" aria-label="Maç filtresi">
+            <button type="button" data-filter="all" aria-pressed="true">Tümü</button>
+            <button type="button" data-filter="pending" aria-pressed="false">Oynanacak</button>
+            <button type="button" data-filter="completed" aria-pressed="false">Biten</button>
+          </div>
+          <select id="playerFilter" class="input" aria-label="Oyuncuya göre filtrele"></select>
+        </div>
+      </div>
+      <div id="fixtures"></div>
+    </section>
+
+    <section class="page wrap" id="page-puan-durumu" hidden>
+      <div class="page-head">
+        <h1>Puan durumu</h1>
+        <p id="pointsHint"></p>
+      </div>
+      <div id="standings"></div>
+    </section>
+
+    <section class="page wrap" id="page-oyuncular" hidden>
+      <div class="page-head"><h1>Oyuncular</h1><p id="playersHint"></p></div>
+      <div id="players" class="players"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <span id="footerSeason"></span>
+      <span>Hayran yapımı eğlence sitesi. Riot Games ile bağlantısı yoktur, şampiyon görselleri Riot Games'e aittir.</span>
+    </div>
+  </footer>
+
+  <!-- Moderatör girişi -->
+  <dialog id="loginDialog" class="pin-dialog" aria-labelledby="loginTitle">
+    <form id="loginForm">
+      <h2 id="loginTitle">Moderatör girişi</h2>
+      <label class="field"><span>Kullanıcı adı</span><input type="text" id="loginUser" class="input" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+      <label class="field"><span>Şifre</span><input type="password" id="loginPassword" class="input" autocomplete="current-password" required /></label>
+      <p id="loginError" class="error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" class="btn btn-quiet" data-close>Vazgeç</button>
+        <button type="submit" id="loginSubmit" class="btn btn-main">Giriş yap</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Moderatör paneli -->
+  <dialog id="adminDialog" class="admin" aria-labelledby="adminTitle">
+    <div class="admin-inner">
+      <div class="admin-side">
+        <h2 id="adminTitle">Moderatör paneli</h2>
+        <div class="admin-tabs" role="group" aria-label="Panel bölümleri">
+          <button type="button" data-tab="matches" aria-pressed="true"><b>Sonuç gir</b><small>Skor, tarih, banner</small></button>
+          <button type="button" data-tab="fixture" aria-pressed="false"><b>Maç ekle</b><small>Tek tek ya da otomatik</small></button>
+          <button type="button" data-tab="players" aria-pressed="false"><b>Oyuncular</b><small>Ekle, düzenle, sil</small></button>
+          <button type="button" data-tab="points" aria-pressed="false"><b>Puan durumu</b><small>Tabloyu elle düzelt</small></button>
+          <button type="button" data-tab="settings" aria-pressed="false"><b>Ayarlar</b><small>Turnuva adı, kurallar, yedek</small></button>
+        </div>
+      </div>
+      <button type="button" class="btn btn-quiet admin-close" data-close>Paneli kapat</button>
+
+      <div class="admin-body">
+        <div class="tab" id="tab-matches">
+          <div class="admin-sub"><h3>Sonuç gir</h3><span id="adminMatchCount"></span></div>
+          <p class="note">İki skoru yaz ya da kazananın adına tıkla. Puan durumu kendiliğinden güncellenir.</p>
+          <div class="segmented" id="adminFilter" role="group" aria-label="Maç filtresi">
+            <button type="button" data-filter="pending" aria-pressed="true">Sonuç bekleyen</button>
+            <button type="button" data-filter="completed" aria-pressed="false">Biten</button>
+            <button type="button" data-filter="all" aria-pressed="false">Tümü</button>
+          </div>
+          <div id="adminMatches" class="admin-list"></div>
+
+        </div>
+
+        <div class="tab" id="tab-fixture" hidden>
+          <form id="addMatchForm" class="admin-block">
+            <h3>Maç ekle</h3>
+            <div class="grid-2">
+              <label class="field"><span>1. oyuncu</span><select id="matchP1" class="input" required></select></label>
+              <label class="field"><span>2. oyuncu</span><select id="matchP2" class="input" required></select></label>
+              <label class="field"><span>Hafta</span><input type="number" id="matchRound" class="input" min="1" value="1" required /></label>
+              <label class="field"><span>Tarih ve saat</span><input type="datetime-local" id="matchDate" class="input" /></label>
+            </div>
+            <button type="submit" class="btn btn-main">Maçı ekle</button>
+          </form>
+
+          <form id="generateForm" class="admin-block">
+            <h3>Fikstürü otomatik oluştur</h3>
+            <p class="note">Herkesi herkesle eşleştirir. Mevcut maçların yerine geçer.</p>
+            <label class="field"><span>İlk haftanın tarihi (sonrakiler 7 gün arayla)</span><input type="datetime-local" id="genDate" class="input" /></label>
+            <label class="check"><input type="checkbox" id="genDouble" /> Rövanşlı olsun</label>
+            <button type="submit" class="btn btn-quiet">Fikstürü oluştur</button>
+          </form>
+        </div>
+
+        <div class="tab" id="tab-players" hidden>
+          <form id="playerForm" class="admin-block">
+            <h3 id="playerFormTitle">Oyuncu ekle</h3>
+            <input type="hidden" id="editPlayerId" />
+            <div class="grid-2">
+              <label class="field"><span>Ad</span><input type="text" id="pName" class="input" maxlength="20" required /></label>
+              <label class="field"><span>Riot ID</span><input type="text" id="pRiotId" class="input" maxlength="32" placeholder="Nick#TR1" /></label>
+              <label class="field"><span>Ana şampiyon (görseli belirler)</span><input type="text" id="pMain" class="input" maxlength="24" list="championList" /></label>
+              <label class="field"><span>Lakap veya laf</span><input type="text" id="pTagline" class="input" maxlength="48" /></label>
+            </div>
+            <div class="actions">
+              <button type="button" id="cancelEditBtn" class="btn btn-quiet" hidden>Vazgeç</button>
+              <button type="submit" id="playerSubmit" class="btn btn-main">Oyuncuyu ekle</button>
+            </div>
+          </form>
+          <div class="admin-sub"><h3>Kayıtlı oyuncular</h3><span id="adminPlayerCount"></span></div>
+          <div id="adminPlayers" class="admin-list"></div>
+        </div>
+
+        <div class="tab" id="tab-points" hidden>
+          <div class="admin-sub"><h3>Puan durumu</h3></div>
+          <p class="note">Tabloda görünmesini istediğin rakamı yaz. Sonraki maç sonuçları bunun üstüne eklenir.</p>
+          <div id="adminPoints"></div>
+          <button type="button" id="clearAdjustBtn" class="btn btn-quiet">Elle düzeltmeleri kaldır</button>
+          <form id="pointsForm" class="admin-block">
+            <h3>Puanlama</h3>
+            <div class="grid-2">
+              <label class="field"><span>Galibiyet puanı</span><input type="number" id="cfgWin" class="input" required /></label>
+              <label class="field"><span>Mağlubiyet puanı</span><input type="number" id="cfgLoss" class="input" required /></label>
+            </div>
+            <button type="submit" class="btn btn-main">Puanlamayı kaydet</button>
+          </form>
+        </div>
+
+        <div class="tab" id="tab-settings" hidden>
+          <form id="settingsForm" class="admin-block">
+            <h3>Turnuva bilgileri</h3>
+            <label class="field"><span>Turnuva adı</span><input type="text" id="cfgTitle" class="input" maxlength="40" required /></label>
+            <label class="field"><span>Sezon</span><input type="text" id="cfgSeason" class="input" maxlength="40" /></label>
+            <label class="field"><span>Slogan</span><input type="text" id="cfgSubtitle" class="input" maxlength="100" /></label>
+            <label class="field"><span>Kurallar</span><textarea id="cfgRules" class="input" rows="3" maxlength="300"></textarea></label>
+            <button type="submit" class="btn btn-main">Ayarları kaydet</button>
+          </form>
+          <div class="admin-block">
+            <h3>Yedek ve sıfırlama</h3>
+            <button type="button" id="exportBtn" class="btn btn-quiet">Yedek indir</button>
+            <label class="btn btn-quiet file-btn">Yedekten yükle<input type="file" id="importInput" accept=".json,application/json" /></label>
+            <button type="button" id="resetScoresBtn" class="btn btn-quiet">Sonuçları sıfırla</button>
+            <button type="button" id="clearAllBtn" class="btn btn-danger">Tüm oyuncu ve maçları sil</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-foot">
+        <p id="saveStatus" role="status"></p>
+        <div class="actions">
+          <button type="button" id="retryBtn" class="btn btn-main" hidden>Tekrar dene</button>
+          <button type="button" id="logoutBtn" class="btn btn-quiet">Çıkış yap</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <datalist id="championList"></datalist>
+  <div id="toast" class="toast" role="status" popover="manual"></div>
+
+  <script src="champions.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
