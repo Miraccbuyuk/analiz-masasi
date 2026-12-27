@@ -126,6 +126,7 @@
         method: String(m.method || ''),
         p1Champ: String(m.p1Champ || ''),
         p2Champ: String(m.p2Champ || ''),
+        startedAt: Math.max(0, num(m.startedAt)), // moderatör maçı başlattığı an
         date: m.date && !Number.isNaN(new Date(m.date).getTime()) ? String(m.date) : '',
       }));
     const text = (x) => String(x ?? '');
@@ -239,14 +240,23 @@
   const pending = () => state.matches.filter((m) => !m.winnerId).sort(byTime);
   const finished = () => state.matches.filter((m) => m.winnerId).sort(byTime).reverse();
 
+  const isLive = (m) => Boolean(m.startedAt && !m.winnerId);
+  const liveScore = (m) => `${m.p1Score || 0} - ${m.p2Score || 0}`;
+
   function table() {
-    const rows = new Map(state.players.map((p) => [p.id, { p, mw: 0, ml: 0, diff: 0, mini: 0, form: [] }]));
+    const rows = new Map(state.players.map((p) => [p.id, { p, mw: 0, ml: 0, gw: 0, gl: 0, diff: 0, mini: 0, form: [], log: [] }]));
     const done = state.matches.filter((m) => m.winnerId).sort(byTime);
     const loserOf = (m) => (m.winnerId === m.p1Id ? m.p2Id : m.p1Id);
     done.forEach((m) => {
       const w = rows.get(m.winnerId);
       const l = rows.get(loserOf(m));
-      const gap = m.p1Score !== null && m.p2Score !== null ? Math.abs(m.p1Score - m.p2Score) : 0;
+      const scored = m.p1Score !== null && m.p2Score !== null;
+      const gap = scored ? Math.abs(m.p1Score - m.p2Score) : 0;
+      if (scored) {
+        const [hi, lo] = [Math.max(m.p1Score, m.p2Score), Math.min(m.p1Score, m.p2Score)];
+        w.gw += hi; w.gl += lo; w.log.push({ rival: l.p, text: `${hi}-${lo}`, gap });
+        l.gw += lo; l.gl += hi; l.log.push({ rival: w.p, text: `${lo}-${hi}`, gap: -gap });
+      }
       w.mw += 1; w.diff += gap; w.form.push('G');
       l.ml += 1; l.diff -= gap; l.form.push('M');
     });
@@ -821,13 +831,13 @@
 
   /* ---------- VS ekranı ---------- */
   let vsRun = 0;
-  async function openVs(m) {
-    if (!m || document.querySelector('dialog[open]')) return;
+  function vsHtml(m, show) {
     const p1 = player(m.p1Id);
     const p2 = player(m.p2Id);
     const rows = table();
     const done = Boolean(m.winnerId);
-    const scored = done && m.p1Score !== null && m.p2Score !== null;
+    const live = isLive(m);
+    const scored = (live && !show) || (done && m.p1Score !== null && m.p2Score !== null);
     const face = analyse(p1.id).rivals.get(p2.id) || { w: 0, l: 0 };
     const side = (p, champ) => {
       const i = rows.findIndex((r) => r.p.id === p.id);
@@ -837,33 +847,38 @@
         <span class="vs-form">Son maçları ${form.length ? `<span class="form">${form.map((f) => `<i class="${f === 'G' ? 'w' : 'l'}" title="${f === 'G' ? 'Galibiyet' : 'Mağlubiyet'}">${f}</i>`).join('')}</span>` : 'henüz yok'}</span></div>`;
     };
     const lost = (p) => (done && m.winnerId !== p.id ? 'lost' : '');
-    const when = m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : done ? '' : 'Maç saati yakında belli olacak';
+    const when = live ? '' : m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : done ? '' : 'Maç saati yakında belli olacak';
     const sparks = Array.from({ length: 16 }, (_, i) => `<i style="--a:${i * 22.5 + Math.round(Math.random() * 14)}deg;--l:${22 + Math.round(Math.random() * 26)}vmin"></i>`).join('');
-    penClose();
-    $('vsDialog').append($('pen')); // kalem, açık pencerenin üstünde de çizebilsin
-    $('vsDialog').showModal();
-    // Çarpışma, görseller inince başlar.
-    const run = ++vsRun;
-    await Promise.all([m.p1Champ || p1.main, m.p2Champ || p2.main].map((main) => preload({ main }, 'centered')));
-    if (run !== vsRun || !$('vsDialog').open) return;
-    $('vsStage').innerHTML = `
+    return `
       <div class="duel vs-duel">
         <div class="duel-side blue ${lost(p1)}">${champImg(m.p1Champ || p1.main, 'centered')}</div>
         <div class="duel-side red ${lost(p2)}">${champImg(m.p2Champ || p2.main, 'centered')}</div>
         <div class="vs-flash" aria-hidden="true">${sparks}</div>
         <div class="duel-content">
-          <div class="duel-top"><h2>${m.round}. hafta</h2>${when ? `<p>${when}</p>` : ''}${!done && time(m) > Date.now() ? `<div class="count" data-at="${time(m)}"></div>` : ''}</div>
+          <div class="duel-top">${live ? '<span class="live-tag">CANLI</span>' : ''}<h2>${m.round}. hafta</h2>${when ? `<p>${when}</p>` : ''}${!done && !live && time(m) > Date.now() ? `<div class="count" data-at="${time(m)}"></div>` : ''}</div>
           <div>
             <div class="duel-names">${side(p1, m.p1Champ)}${side(p2, m.p2Champ)}</div>
             <p class="vs-face">${face.w + face.l ? `Aralarındaki maçlar <b>${face.w} - ${face.l}</b>` : 'İlk kez karşılaşıyorlar'}</p>
           </div>
         </div>
-        <div class="duel-vs ${scored ? 'has-score' : ''}"><b>${scored ? `${m.p1Score} - ${m.p2Score}` : 'VS'}</b>${CIRCLE}${done ? `<small>${esc(player(m.winnerId).name)} kazandı${m.method ? `<br>${esc(m.method)}` : ''}</small>` : ''}</div>
+        <div class="duel-vs ${scored ? 'has-score' : ''}"><b>${scored ? liveScore(m) : 'VS'}</b>${CIRCLE}${done ? `<small>${esc(player(m.winnerId).name)} kazandı${m.method ? `<br>${esc(m.method)}` : ''}</small>` : ''}</div>
       </div>`;
+  }
+  const vsArt = (m) => Promise.all([m.p1Champ || player(m.p1Id).main, m.p2Champ || player(m.p2Id).main].map((main) => preload({ main }, 'centered')));
+  async function openVs(m) {
+    if (!m || document.querySelector('dialog[open]')) return;
+    penClose();
+    $('vsDialog').append($('pen')); // kalem, açık pencerenin üstünde de çizebilsin
+    $('vsDialog').showModal();
+    // Çarpışma, görseller inince başlar.
+    const run = ++vsRun;
+    await vsArt(m);
+    if (run !== vsRun || !$('vsDialog').open) return;
+    $('vsStage').innerHTML = vsHtml(m);
     tick();
     play('vs');
     // Çarpışmanın ardından kazananın melodisi duyulur.
-    if (done) setTimeout(() => { if (run === vsRun && $('vsDialog').open) play('player', player(m.winnerId) || p1); }, 1100);
+    if (m.winnerId) setTimeout(() => { if (run === vsRun && $('vsDialog').open) play('player', player(m.winnerId)); }, 1100);
   }
 
   /* ---------- Analiz kalemi (yalnızca moderatör) ---------- */
@@ -995,6 +1010,8 @@
 
   function featured() {
     const list = pending();
+    const live = list.filter(isLive).sort((a, b) => b.startedAt - a.startedAt)[0];
+    if (live) return live;
     const chosen = list.find((m) => m.id === state.settings.featuredId);
     if (chosen) return chosen;
     const soon = list.filter((m) => time(m) > Date.now() - 3 * 36e5).sort((a, b) => time(a) - time(b));
@@ -1014,10 +1031,10 @@
       </div>`;
     const sub = !m.date ? '' : done ? fmt(m, { day: 'numeric', month: 'short' }) : `${fmt(m, { day: 'numeric', month: 'short' })}<br>${fmt(m, { hour: '2-digit', minute: '2-digit' })}`;
     return `
-      <article class="match stagger" data-vs="${esc(m.id)}" style="--i:${Math.min(i, 12)}">
+      <article class="match stagger ${isLive(m) ? 'live' : ''}" data-vs="${esc(m.id)}" style="--i:${Math.min(i, 12)}">
         <div class="match-row">
           ${side(p1, m.p1Champ, 'p1')}
-          <button type="button" class="mid" title="VS ekranını aç"><span class="sr">${esc(p1.name)} ve ${esc(p2.name)} VS ekranını aç: </span>${scored ? `${m.p1Score} - ${m.p2Score}` : done ? 'Bitti' : 'VS'}${sub ? `<small>${sub}</small>` : ''}</button>
+          <button type="button" class="mid" title="VS ekranını aç"><span class="sr">${esc(p1.name)} ve ${esc(p2.name)} VS ekranını aç: </span>${isLive(m) ? `${liveScore(m)}<small>Canlı</small>` : `${scored ? `${m.p1Score} - ${m.p2Score}` : done ? 'Bitti' : 'VS'}${sub ? `<small>${sub}</small>` : ''}`}</button>
           ${side(p2, m.p2Champ, 'p2')}
         </div>
         ${done && m.method ? `<div class="match-note">${esc(m.method)}</div>` : ''}
@@ -1049,7 +1066,7 @@
     return `<div class="table-scroll"><table class="table ${compact ? 'compact' : ''}">
       <thead><tr>
         <th scope="col">Sıra</th><th scope="col" class="left">Oyuncu</th><th scope="col" class="wide"><abbr title="Oynanan">O</abbr></th>
-        <th scope="col"><abbr title="Galibiyet">G</abbr></th><th scope="col"><abbr title="Mağlubiyet">M</abbr></th><th scope="col"><abbr title="Averaj: kazanılan ve kaybedilen oyunların farkı">Av</abbr></th>
+        <th scope="col"><abbr title="Galibiyet">G</abbr></th><th scope="col"><abbr title="Mağlubiyet">M</abbr></th>${compact ? '' : '<th scope="col" class="wide"><abbr title="Aldığı ve verdiği oyunlar">Oyun</abbr></th>'}<th scope="col"><abbr title="Averaj: aldığı oyunlardan verdiği oyunlar çıkarılır">${compact ? 'Av' : 'Averaj'}</abbr></th>
         ${compact ? '' : '<th scope="col" class="wide">Kazanma</th><th scope="col" class="wide">Son 5 maç</th>'}
         <th scope="col">Puan</th>
       </tr></thead>
@@ -1059,7 +1076,7 @@
         return `<tr class="stagger ${i === 0 && started ? 'first' : ''}" style="--i:${i}">
           <td class="rank">${i + 1}</td>
           <td class="left"><div class="who">${avatar(r.p)}<span><b>${plink(r.p)}</b>${compact ? '' : `<small>${esc(r.p.riotId)}</small>`}</span></div></td>
-          <td class="wide">${played}</td><td>${r.wins}</td><td>${r.losses}</td><td>${r.diff > 0 ? '+' : ''}${r.diff}</td>
+          <td class="wide">${played}</td><td>${r.wins}</td><td>${r.losses}</td>${compact ? '' : `<td class="wide">${r.gw}-${r.gl}</td>`}<td>${r.diff > 0 ? '+' : ''}${r.diff}</td>
           ${compact ? '' : `<td class="wide">${played > 0 ? `%${Math.round((r.wins / played) * 100)}` : '–'}</td><td class="wide"><span class="form">${form || '–'}</span></td>`}
           <td class="pts">${r.points}</td>
         </tr>`;
@@ -1067,6 +1084,15 @@
   }
 
   const CIRCLE = '<svg viewBox="0 0 170 130" aria-hidden="true"><path class="ink" pathLength="1" d="M118 14C70 0 14 22 10 64s44 56 84 52 70-32 64-66S108 6 62 16" /></svg>';
+  // Her maçın averaja kaç yazdığını tek tek gösterir.
+  const signed = (n) => (n > 0 ? `+${n}` : String(n));
+  function diffHtml(rows) {
+    if (!rows.some((r) => r.log.length)) return '';
+    return `<section class="diffs"><h2>Averaj nasıl oluştu</h2>
+      <p>Maçlar 3 oyun üzerinden oynanır, 2 oyunu alan kazanır. 2-0 kazanan +2, 2-1 kazanan +1 alır. Kaybeden aynı sayıyı eksi olarak alır.</p>
+      <ul>${rows.map((r) => `<li>${avatar(r.p)}<b>${plink(r.p)}</b><div>${r.log.map((g) => `<span class="${g.gap > 0 ? 'plus' : 'minus'}">${esc(g.rival.name)} ${g.text} <strong>${signed(g.gap)}</strong></span>`).join('') || '<small>Henüz maçı yok</small>'}</div><em>${signed(r.diff)}</em></li>`).join('')}</ul></section>`;
+  }
+
   function renderBanner(rows) {
     if (offline) {
       $('banner').innerHTML = '<div class="banner-solo"><div class="wrap"><h1>Veriler alınamadı</h1><p>Sunucuya ulaşılamıyor. Bağlantı gelince sayfa kendiliğinden güncellenir.</p></div></div>';
@@ -1088,6 +1114,7 @@
       }
       return;
     }
+    const live = isLive(m);
     const p1 = player(m.p1Id);
     const p2 = player(m.p2Id);
     const rec = (id) => {
@@ -1100,15 +1127,16 @@
         <div class="duel-side blue">${champImg(m.p1Champ || p1.main, 'splash')}</div>
         <div class="duel-side red">${champImg(m.p2Champ || p2.main, 'splash')}</div>
         <div class="duel-content wrap">
-          <div class="duel-top"><h1>Önümüzdeki haftanın maçı</h1><p>${esc([state.settings.season, `${m.round}. hafta`].filter(Boolean).join(', '))}</p></div>
+          <div class="duel-top">${live ? '<span class="live-tag">CANLI</span>' : ''}<h1>${live ? 'Şu an oynanıyor' : 'Önümüzdeki haftanın maçı'}</h1><p>${esc([state.settings.season, `${m.round}. hafta`].filter(Boolean).join(', '))}</p></div>
           <div class="duel-names">${name(p1)}${name(p2)}</div>
         </div>
-        <button type="button" class="duel-vs" data-vs="${esc(m.id)}" aria-label="VS ekranını aç" title="VS ekranını aç"><b>VS</b>${CIRCLE}</button>
+        <button type="button" class="duel-vs ${live ? 'has-score' : ''}" data-vs="${esc(m.id)}" title="VS ekranını aç"><span class="sr">VS ekranını aç: </span><b>${live ? liveScore(m) : 'VS'}</b>${CIRCLE}</button>
       </div>
       <div class="duel-bar"><div class="wrap">
-        <p>${m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Maç saati yakında belli olacak'}</p>
+        <p>${live ? '2 oyunu alan maçı kazanır' : m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Maç saati yakında belli olacak'}</p>
         ${preseason() ? '<button type="button" class="btn btn-quiet" id="playIntroBtn">Tanıtımı izle</button>' : ''}
-        <div class="count" data-at="${m.date ? time(m) : ''}"></div>
+        ${live ? '<button type="button" class="btn btn-quiet" id="playMatchBtn">Maç tanıtımını izle</button>' : ''}
+        <div class="count" ${live ? `data-since="${m.startedAt}"` : `data-at="${m.date ? time(m) : ''}"`}></div>
       </div></div>`;
     tick();
   }
@@ -1117,7 +1145,7 @@
   // Haftanın maçına son 10 saniye kala tik tak, saat gelince gong.
   function countdownSound() {
     const m = featured();
-    const sec = m?.date ? Math.ceil((time(m) - Date.now()) / 1000) : Infinity;
+    const sec = m?.date && !isLive(m) ? Math.ceil((time(m) - Date.now()) / 1000) : Infinity;
     if (sec === lastSec) return;
     const quiet = document.hidden || $('page-ana').hidden || document.querySelector('dialog[open]');
     if (!quiet && sec > 0 && sec <= 10) play('tick');
@@ -1126,12 +1154,16 @@
   }
   function tick() {
     document.querySelectorAll('.count[data-at]').forEach(tickBox);
+    document.querySelectorAll('.count[data-since]').forEach((box) => {
+      const min = Math.max(0, Math.floor((Date.now() - box.dataset.since) / 6e4));
+      box.textContent = min ? `${min} dakikadır oynanıyor` : 'Maç yeni başladı';
+    });
   }
   function tickBox(box) {
     if (!box.dataset.at) return;
     const left = Number(box.dataset.at) - Date.now();
     if (left <= 0) {
-      box.textContent = left > -3 * 36e5 ? 'Maç saati geldi!' : 'Sonuç bekleniyor';
+      box.textContent = left > -3 * 36e5 ? 'Maç saati geldi, birazdan başlıyor' : 'Sonuç bekleniyor';
       return;
     }
     const parts = [[Math.floor(left / DAY), 'gün'], [Math.floor(left / 36e5) % 24, 'saat'], [Math.floor(left / 6e4) % 60, 'dk'], [Math.floor(left / 1e3) % 60, 'sn']];
@@ -1142,7 +1174,7 @@
   const firstMatch = () => state.matches.filter((m) => m.date).sort((a, b) => time(a) - time(b))[0];
   function preseason() {
     const first = firstMatch();
-    return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId) && (!first || time(first) > Date.now());
+    return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId || m.startedAt) && (!first || time(first) > Date.now());
   }
 
   // Tam ekran gösteri: script sahneleri sırayla kurar, pencere kapanınca wait() akışı keser.
@@ -1248,9 +1280,62 @@
     });
   }
 
+  /* ---------- Moderatör maçı başlatınca oynayan tanıtım ---------- */
+  function playMatch(m) {
+    const rows = table();
+    const pair = [m.p1Id, m.p2Id].map((id, i) => {
+      const at = rows.findIndex((r) => r.p.id === id);
+      return { ...rows[at], place: at + 1, champ: (i ? m.p2Champ : m.p1Champ) || rows[at].p.main };
+    });
+    return runShow('Maç tanıtımı', 2, 3600, async ({ scene, wait, mark }) => {
+      const ready = pair.map((r) => preload({ main: r.champ }));
+      const art = vsArt(m);
+      scene(opening([state.settings.season, `${m.round}. hafta`].filter(Boolean).join(', '), 'Maç başlıyor', '2 oyunu alan kazanır'), 'opening');
+      play('enter');
+      await wait(2400);
+      for (let i = 0; i < 2; i++) {
+        const r = pair[i];
+        await ready[i];
+        await wait(0);
+        scene(playerScene({ ...r.p, main: r.champ }, r.p.tagline, [r.champ, `${r.place}. sırada`, `${r.wins} galibiyet`, `averaj ${signed(r.diff)}`].filter(Boolean).join(', ')), i ? 'red' : 'blue');
+        play('enter');
+        mark(i);
+        await wait(700);
+        play('player', r.p);
+        await wait(2900);
+      }
+      await art;
+      await wait(0);
+      scene(vsHtml(m, true), 'versus');
+      play('vs');
+      await wait(5200);
+      scene(opening(`${pair[0].p.name} - ${pair[1].p.name}`, 'Maç başladı', 'Bol şans, bahane yok'), 'opening');
+      play('gong');
+      $('introClose').textContent = 'Siteye gir';
+      await wait(3600);
+    });
+  }
+  // Aynı başlangıcın tanıtımı bir sekmede bir kez oynar.
+  function firstLook(m) {
+    const key = `analiz_masasi_mac_${m.id}`;
+    try {
+      if (sessionStorage.getItem(key) === String(m.startedAt)) return false;
+      sessionStorage.setItem(key, m.startedAt);
+      return true;
+    } catch { return false; }
+  }
+  function announce(m) {
+    if (!firstLook(m)) return;
+    if ($('vsDialog').open) $('vsDialog').close();
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.querySelector('dialog[open]')) toast(`Maç başladı: ${player(m.p1Id).name} - ${player(m.p2Id).name}`);
+    else playMatch(m);
+  }
+
   // Her ziyarette bir kez, sadece ana sayfada kendiliğinden oynar.
   function autoShow() {
     if ($('page-ana').hidden || offline || document.querySelector('dialog[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const live = state.matches.find((m) => isLive(m) && Math.abs(Date.now() - m.startedAt) < 10 * 6e4);
+    if (live && firstLook(live)) { playMatch(live); return; }
     const champ = seasonEnd()?.champion;
     const key = champ ? 'analiz_masasi_kutlama' : 'analiz_masasi_intro';
     if (!champ && !preseason()) return;
@@ -1274,8 +1359,9 @@
     if (end?.champion) out.push(`${season || 'Ligin'} şampiyonu ${end.champion.p.name}`);
     if (next) {
       const names = `${player(next.p1Id).name} - ${player(next.p2Id).name}`;
-      const today = next.date && new Date(next.date).toDateString() === new Date().toDateString();
-      out.push(today ? `Bugün maç var: ${names}, saat ${fmt(next, { hour: '2-digit', minute: '2-digit' })}`
+      const today = !isLive(next) && next.date && new Date(next.date).toDateString() === new Date().toDateString();
+      if (isLive(next)) out.push(`Canlı: ${player(next.p1Id).name} ${liveScore(next)} ${player(next.p2Id).name}`);
+      else out.push(today ? `Bugün maç var: ${names}, saat ${fmt(next, { hour: '2-digit', minute: '2-digit' })}`
         : `Sıradaki maç: ${names}${next.date ? `, ${fmt(next, { day: 'numeric', month: 'long', weekday: 'long', hour: '2-digit', minute: '2-digit' })}` : ''}`);
     }
     if (event.title) out.push(`Haftanın olayı: ${event.title}`);
@@ -1365,7 +1451,7 @@
     renderFixtures();
 
     $('pointsHint').textContent = `Galibiyet ${s.winPoints} puan, mağlubiyet ${s.lossPoints} puan. Puan eşitse skor averajı (2-0 galibiyet +2, 2-1 galibiyet +1), sonra aralarındaki maç belirler.`;
-    $('standings').innerHTML = tableHtml(rows);
+    $('standings').innerHTML = tableHtml(rows) + diffHtml(rows);
     $('playersHint').textContent = `${players.length} kişi masada`;
     $('players').innerHTML = rows.map((r, i) => `
       <a class="player stagger" href="${profileUrl(r.p)}" style="--c:${r.p.color};--i:${i}">
@@ -1381,9 +1467,14 @@
   }
 
   /* ---------- Panel ---------- */
-  const v = (x) => (x === null ? '' : x);
-
-  const statusText = (m) => (m.winnerId ? `Kazanan: ${esc(player(m.winnerId).name)}${m.p1Score === null || m.p2Score === null ? ' (skor yazılmadı, averaja sayılmaz)' : ''}` : 'Sonuç bekleniyor');
+  const statusText = (m) => (m.winnerId ? `Kazanan: ${esc(player(m.winnerId).name)}, ${m.p1Score === null || m.p2Score === null ? 'skor yazılmadı, averaja sayılmaz' : `${m.p1Score} - ${m.p2Score}`}`
+    : isLive(m) ? `Canlı, skor ${liveScore(m)}` : 'Sonuç bekleniyor');
+  const RESULTS = ['2-0', '2-1', '1-2', '0-2']; // 3 oyun üzerinden, 2 alan kazanır
+  function setScore(m, a, b) {
+    m.p1Score = a;
+    m.p2Score = b;
+    m.winnerId = a === 2 ? m.p1Id : b === 2 ? m.p2Id : null;
+  }
 
   // Tarihi olan ve henüz oynanmamış maçlar kaydırılabilir. Hafta 0: bütün fikstür.
   const movable = (round, after) => state.matches.filter((m) => (after ? m.round >= round : m.round === round) && !m.winnerId && m.date);
@@ -1408,14 +1499,16 @@
     $('adminMatches').innerHTML = allBar + (list.map((m) => {
       const a = player(m.p1Id);
       const b = player(m.p2Id);
-      const pick = (p) => `<button type="button" class="pick" data-win="${esc(p.id)}" aria-pressed="${m.winnerId === p.id}">${esc(p.name)}</button>`;
-      const score = (f, p) => `<input type="number" min="0" class="input" data-field="${f}" value="${v(m[f])}" placeholder="Skor" aria-label="${esc(p.name)} skoru" />`;
+      const live = isLive(m);
+      const res = (r) => `<button type="button" class="pick" data-res="${r}" aria-pressed="${Boolean(m.winnerId) && r === `${m.p1Score}-${m.p2Score}`}" aria-label="${esc(a.name)} ${r} ${esc(b.name)}">${r}</button>`;
+      const won = (p, i) => `<button type="button" class="btn btn-main" data-game="${i}">Bu oyunu ${esc(p.name)} aldı</button>`;
       const champ = (f, p) => `<label class="field"><span>${esc(p.name)} şampiyonu</span><input type="text" class="input" data-field="${f}" value="${esc(m[f])}" list="championList" maxlength="24" /></label>`;
       const head = m.round === week ? '' : weekHead(m.round);
       week = m.round;
       return `${head}<div class="am" data-id="${esc(m.id)}">
-        <p class="am-status ${m.winnerId ? 'done' : ''}">${statusText(m)}</p>
-        <div class="am-pick">${pick(a)}${score('p1Score', a)}${score('p2Score', b)}${pick(b)}</div>
+        <p class="am-status ${m.winnerId ? 'done' : live ? 'on' : ''}">${statusText(m)}</p>
+        ${live ? `<div class="am-live">${won(a, 1)}${won(b, 2)}${m.p1Score || m.p2Score ? '<button type="button" class="btn btn-quiet" data-act="back">Skoru sıfırla</button>' : ''}</div>` : ''}
+        <div class="am-pick"><b>${esc(a.name)}</b>${RESULTS.map(res).join('')}<b>${esc(b.name)}</b></div>
         <div class="am-when">
           <label class="field"><span>Hafta</span><input type="number" min="1" class="input" data-field="round" value="${m.round}" /></label>
           <label class="field"><span>Tarih ve saat</span><input type="datetime-local" class="input" data-field="date" value="${esc(m.date)}" /></label>
@@ -1426,6 +1519,7 @@
           </div>
         </details>
         <div class="am-foot">
+          ${m.winnerId ? '' : `<button type="button" class="btn ${live ? 'btn-quiet' : 'btn-main'}" data-act="start">${live ? 'Başlatmayı geri al' : 'Maçı başlat'}</button>`}
           <button type="button" class="btn btn-quiet" data-act="card">Paylaşım kartı</button>
           ${m.winnerId ? '' : `<button type="button" class="btn btn-quiet" data-act="feature" aria-pressed="${state.settings.featuredId === m.id}">${state.settings.featuredId === m.id ? "Banner'da" : "Banner'a koy"}</button>`}
           <button type="button" class="btn btn-danger" data-act="delete">Maçı sil</button>
@@ -1519,6 +1613,25 @@
     toastTimer = setTimeout(() => t.hidePopover(), 3000);
   }
 
+  async function startMatch(m) {
+    if (isLive(m)) {
+      if (!confirm('Maç başlamamış sayılsın mı? Girilen canlı skor da silinir.')) return;
+      m.startedAt = 0;
+      setScore(m, null, null);
+      commit('Maç başlatması geri alındı.');
+      return;
+    }
+    if (!confirm(`${player(m.p1Id).name} - ${player(m.p2Id).name} maçı başlasın mı? Sitesi açık olan herkeste tanıtım oynar.`)) return;
+    m.startedAt = Date.now();
+    setScore(m, null, null);
+    save();
+    renderSite();
+    renderAdmin();
+    if (!(await saving)) return; // kaydedilemedi, panelde "Tekrar dene" görünür
+    $('adminDialog').close();
+    announce(state.matches.find((x) => x.id === m.id) || m);
+  }
+
   function generate(double, start) {
     const ids = state.players.map((p) => p.id);
     if (ids.length % 2) ids.push(null);
@@ -1588,22 +1701,35 @@
     const sync = async () => {
       if (document.hidden || dirty || saving) return;
       try {
-        const waiting = new Set(pending().map((m) => m.id));
+        const before = new Map(pending().map((m) => [m.id, m]));
         if (await pull()) {
           renderSite();
           if ($('adminDialog').open) renderAdmin();
           else {
-            const fresh = state.matches.filter((m) => m.winnerId && waiting.has(m.id));
+            const fresh = state.matches.filter((m) => m.winnerId && before.has(m.id));
+            const started = state.matches.find((m) => isLive(m) && before.has(m.id) && before.get(m.id).startedAt !== m.startedAt);
+            const scored = state.matches.find((m) => isLive(m) && before.get(m.id)?.startedAt === m.startedAt && liveScore(before.get(m.id)) !== liveScore(m));
+            if (started) { announce(started); return; }
             if (fresh.length) {
               play('result');
               toast(fresh.length > 1 ? `${fresh.length} yeni sonuç geldi.` : `Yeni sonuç: ${player(fresh[0].winnerId).name} kazandı.`);
+            } else if (scored) {
+              play('result');
+              toast(`Canlı skor: ${player(scored.p1Id).name} ${liveScore(scored)} ${player(scored.p2Id).name}`);
             }
             autoShow();
           }
         }
       } catch { /* bir sonraki denemede alınır */ }
     };
-    setInterval(sync, 30000);
+    // Maç saati yaklaşınca ve maç sürerken daha sık bakılır, başlangıç ve skor hemen görünsün.
+    const nextSync = () => {
+      const m = featured();
+      const left = m ? time(m) - Date.now() : NaN;
+      const soon = m && (isLive(m) || (left < 10 * 6e4 && left > -3 * 36e5));
+      setTimeout(async () => { await sync(); nextSync(); }, soon ? 5000 : 30000);
+    };
+    nextSync();
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('beforeunload', (e) => { if (dirty || saving) e.preventDefault(); });
     setInterval(() => { tick(); countdownSound(); }, 1000);
@@ -1617,7 +1743,8 @@
     });
     $('playerFilter').addEventListener('change', (e) => { playerFilter = e.target.value; renderFixtures(); });
 
-    $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); if (e.target.closest('#playChampBtn')) playChampion(); });
+    $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); if (e.target.closest('#playChampBtn')) playChampion(); if (e.target.closest('#playMatchBtn')) playMatch(featured()); });
+    $('intro').addEventListener('click', (e) => { if (e.target.closest('a')) $('intro').close(); });
     document.querySelector('main').addEventListener('click', (e) => {
       const box = !e.target.closest('a') && e.target.closest('[data-vs]');
       if (box) openVs(state.matches.find((m) => m.id === box.dataset.vs));
@@ -1716,13 +1843,21 @@
       const m = matchOf(e);
       const b = e.target.closest('button');
       if (!m || !b) return;
-      if (b.dataset.win) {
-        const undo = m.winnerId === b.dataset.win;
-        m.winnerId = undo ? null : b.dataset.win;
-        // Seçilen kazananla çelişen skoru tutma.
-        const byScore = m.p1Score > m.p2Score ? m.p1Id : m.p2Id;
-        if (undo || m.p1Score === m.p2Score || byScore !== m.winnerId) { m.p1Score = null; m.p2Score = null; }
-        commit(undo ? 'Sonuç geri alındı.' : `${player(m.winnerId).name} kazandı olarak kaydedildi.`);
+      const saved = () => commit(m.winnerId ? `${player(m.winnerId).name} maçı ${Math.max(m.p1Score, m.p2Score)}-${Math.min(m.p1Score, m.p2Score)} kazandı.` : `Skor ${liveScore(m)}.`);
+      if (b.dataset.res) {
+        if (b.getAttribute('aria-pressed') === 'true') {
+          setScore(m, null, null);
+          m.startedAt = 0;
+          commit('Sonuç geri alındı.');
+        } else { setScore(m, ...b.dataset.res.split('-').map(Number)); saved(); }
+      } else if (b.dataset.game) {
+        setScore(m, (m.p1Score || 0) + (b.dataset.game === '1' ? 1 : 0), (m.p2Score || 0) + (b.dataset.game === '2' ? 1 : 0));
+        saved();
+      } else if (b.dataset.act === 'back') {
+        setScore(m, null, null);
+        commit('Skor 0 - 0 oldu.');
+      } else if (b.dataset.act === 'start') {
+        startMatch(m);
       } else if (b.dataset.act === 'card') {
         openCard(m);
       } else if (b.dataset.act === 'feature') {
@@ -1740,18 +1875,7 @@
       const f = e.target.dataset.field;
       if (!m || !f) return;
       const val = e.target.value.trim();
-      if (f === 'p1Score' || f === 'p2Score') {
-        m[f] = val === '' ? null : Math.max(0, Math.floor(num(val)));
-        e.target.value = v(m[f]);
-        if (m.p1Score !== null && m.p2Score !== null) {
-          m.winnerId = m.p1Score === m.p2Score ? null : m.p1Score > m.p2Score ? m.p1Id : m.p2Id;
-        }
-        e.target.closest('.am').querySelectorAll('.pick').forEach((b) => b.setAttribute('aria-pressed', b.dataset.win === m.winnerId));
-        const st = e.target.closest('.am').querySelector('.am-status');
-        st.innerHTML = statusText(m);
-        st.classList.toggle('done', Boolean(m.winnerId));
-        $('adminMatchCount').textContent = `${state.matches.length} maç, ${pending().length} tanesi sonuç bekliyor`;
-      } else if (f === 'round') {
+      if (f === 'round') {
         m.round = Math.max(1, Math.floor(num(val, 1)));
         e.target.value = m.round;
       } else m[f] = val;
@@ -1902,7 +2026,7 @@
     });
     $('resetScoresBtn').addEventListener('click', () => {
       if (!confirm('Bütün sonuçlar ve elle düzeltmeler silinsin mi? Fikstür kalır.')) return;
-      state.matches.forEach((m) => Object.assign(m, { winnerId: null, p1Score: null, p2Score: null, method: '', p1Champ: '', p2Champ: '' }));
+      state.matches.forEach((m) => Object.assign(m, { winnerId: null, startedAt: 0, p1Score: null, p2Score: null, method: '', p1Champ: '', p2Champ: '' }));
       clearAdjust();
       commit('Sonuçlar sıfırlandı.');
     });
