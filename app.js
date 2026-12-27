@@ -9,6 +9,7 @@
   const SESSION_KEY = 'analiz_masasi_session';
   const COLORS = ['#c8aa6e', '#4fc9bd', '#7ba9f5', '#ee86b7', '#a78bfa', '#5bcb99', '#f59a55', '#f27c7c'];
   const METHODS = ['', 'İlk Kan', '100 Minyon', 'İlk Kule', 'Hükmen'];
+  const LOOKS = ['', 'yilbasi', 'kirmizi']; // site temaları; boş olan varsayılan
   const DAY = 864e5;
 
   const $ = (id) => document.getElementById(id);
@@ -90,6 +91,7 @@
       winPoints: num(s.winPoints, 3),
       lossPoints: num(s.lossPoints, 0),
       featuredId: String(s.featuredId || ''),
+      look: LOOKS.includes(s.look) ? s.look : '',
       event: {
         title: String(s.event?.title || ''),
         text: String(s.event?.text || ''),
@@ -104,6 +106,7 @@
       main: String(p.main || ''),
       tagline: String(p.tagline || ''),
       color: /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : COLORS[i % COLORS.length],
+      theme: /^#[0-9a-f]{6}$/i.test(p.theme) ? p.theme : '', // boşsa renk şampiyondan alınır
       bonusPoints: num(p.bonusPoints),
       bonusWins: num(p.bonusWins),
       bonusLosses: num(p.bonusLosses),
@@ -160,6 +163,7 @@
   const getSession = () => { try { return JSON.parse(store.get(SESSION_KEY)); } catch { return null; } };
   function setSession(d) {
     store.set(SESSION_KEY, JSON.stringify({ token: d.access_token, refresh: d.refresh_token, until: Date.now() + (d.expires_in - 60) * 1000 }));
+    syncPen();
     return d.access_token;
   }
   // Supabase hesapları e-posta ister; kullanıcı adı arka planda bu uydurma adrese çevrilir.
@@ -173,7 +177,7 @@
     try {
       return setSession(await api('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: s.refresh }) }));
     } catch (e) {
-      if (e.status >= 400 && e.status < 500 && e.status !== 429) { store.del(SESSION_KEY); e.status = 401; }
+      if (e.status >= 400 && e.status < 500 && e.status !== 429) { store.del(SESSION_KEY); syncPen(); e.status = 401; }
       throw e;
     }
   }
@@ -353,11 +357,13 @@
     const page = $('page-oyuncu');
     const i = rows.findIndex((r) => r.p.id === profileId);
     if (i < 0) {
+      applyTheme(null);
       page.innerHTML = `<div class="wrap profile-missing">${empty('Bu oyuncu artık ligde değil. <a href="#/oyuncular">Oyunculara dön</a>')}</div>`;
       return;
     }
     const row = rows[i];
     const p = row.p;
+    applyTheme(p);
     const a = analyse(p.id);
     const played = row.wins + row.losses;
     const streak = a.streak > 0 ? `${a.streak} galibiyet` : a.streak < 0 ? `${-a.streak} mağlubiyet` : 'Yok';
@@ -369,6 +375,7 @@
     const methods = [...a.methods].sort((x, y) => y[1] - x[1]);
     const other = rivals.find((v) => v.w + v.l)?.p || rivals[0]?.p;
     page.innerHTML = `
+      <div class="profile-bg" aria-hidden="true">${champImg(p.main, 'centered')}</div>
       <div class="profile-hero" style="--c:${p.color}">${champImg(p.main, 'splash')}
         <div class="wrap">
           ${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}
@@ -632,6 +639,343 @@
     } catch { $('cardBox').innerHTML = '<p>Kart hazırlanamadı. Pencereyi kapatıp tekrar dene.</p>'; }
   }
 
+  /* ---------- Oyuncuya özel renk ---------- */
+  const toRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  function toHsl([r, g, b]) {
+    const [x, y, z] = [r / 255, g / 255, b / 255];
+    const max = Math.max(x, y, z);
+    const min = Math.min(x, y, z);
+    const d = max - min;
+    const l = (max + min) / 2;
+    if (!d) return [0, 0, l];
+    const h = max === x ? ((y - z) / d + 6) % 6 : max === y ? (z - x) / d + 2 : (x - y) / d + 4;
+    return [h * 60, d / (1 - Math.abs(2 * l - 1)), l];
+  }
+  // Koyu zeminde okunacak kadar parlak tonu bulur.
+  function readable(h, s) {
+    const f = (n, l) => { const k = (n + h / 30) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+    const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    let l = 0.6;
+    while (l < 0.9 && 0.2126 * lin(f(0, l)) + 0.7152 * lin(f(8, l)) + 0.0722 * lin(f(4, l)) < 0.34) l += 0.02;
+    return l;
+  }
+  const artColors = new Map(); // şampiyon -> görselin baskın rengi [ton, doygunluk] ya da null
+  async function artColor(name) {
+    const id = champs.get(slug(name));
+    if (!id) return null;
+    if (artColors.has(id)) return artColors.get(id);
+    const src = champImg(name, 'icon').match(/src="([^"]+)"/)[1];
+    for (let i = 0; i < 3; i++) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = `${src}?renk=${i}`;
+      try { await img.decode(); } catch { continue; }
+      const cv = Object.assign(document.createElement('canvas'), { width: 48, height: 48 });
+      const cx = cv.getContext('2d');
+      cx.drawImage(img, 0, 0, 48, 48);
+      const { data } = cx.getImageData(0, 0, 48, 48);
+      const bins = Array.from({ length: 24 }, () => ({ w: 0, s: 0, h: 0 }));
+      for (let k = 0; k < data.length; k += 4) {
+        const [h, s, l] = toHsl([data[k], data[k + 1], data[k + 2]]);
+        if (s < 0.25 || l < 0.15 || l > 0.92) continue;
+        // Ten rengi her görselde var, ağırlığı düşük tutulur.
+        const w = s * (1 - Math.abs(2 * l - 1)) * (h > 10 && h < 42 ? 0.45 : 1);
+        const bin = bins[Math.floor(h / 15) % 24];
+        bin.w += w; bin.s += s * w; bin.h += h * w;
+      }
+      const best = bins.reduce((x, y) => (y.w > x.w ? y : x));
+      const color = best.w > 25 ? [best.h / best.w, best.s / best.w] : null;
+      artColors.set(id, color);
+      return color;
+    }
+    return null;
+  }
+  async function applyTheme(p) {
+    const body = document.body;
+    if (!p) { body.classList.remove('themed'); return; }
+    const [h, s] = (p.theme && toHsl(toRgb(p.theme))) || (await artColor(p.main)) || toHsl(toRgb(p.color));
+    if (profileId !== p.id) return; // renk hesaplanırken sayfadan çıkıldı
+    const hue = Math.round(h);
+    // Gri seçilirse gri kalır, soluk renkler biraz canlandırılır.
+    const sat = s < 0.08 ? 0 : Math.max(0.6, Math.min(0.92, s));
+    const tone = (a, l) => `hsl(${hue} ${sat ? a : 0}% ${l}%)`;
+    const vars = { ink: `hsl(${hue} ${Math.round(sat * 100)}% ${Math.round(readable(hue, sat) * 100)}%)`, bg: tone(36, 8), panel: tone(30, 13), 'panel-2': tone(28, 18), line: tone(24, 26), soft: tone(20, 75) };
+    Object.entries(vars).forEach(([k, v]) => body.style.setProperty(`--t-${k}`, v));
+    body.classList.add('themed');
+  }
+
+  /* ---------- Site teması ---------- */
+  function renderLook() {
+    const { look } = state.settings;
+    const root = document.documentElement;
+    if ((root.dataset.look || '') === look) return;
+    root.dataset.look = look;
+    const rnd = (a, b) => (a + Math.random() * (b - a)).toFixed(1);
+    $('snow').innerHTML = look ? Array.from({ length: innerWidth < 700 ? 22 : 44 }, () =>
+      `<i style="left:${rnd(0, 100)}%;--s:${rnd(3, 8)}px;--t:${rnd(9, 20)}s;--d:-${rnd(0, 20)}s;--x:${rnd(-9, 9)}vw;opacity:${rnd(0.3, 0.8)}"></i>`).join('') : '';
+    $('lights').innerHTML = look ? '<i></i>'.repeat(60) : '';
+    document.querySelector('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
+  }
+
+  /* ---------- Ses efektleri: dosya yok, tarayıcı üretir ---------- */
+  const SOUND_KEY = 'analiz_masasi_ses';
+  let soundOn = store.get(SOUND_KEY) !== '0'; // kapatılmadıkça açık
+  let audio;
+  let bus;
+  async function play(name, arg) {
+    if (!soundOn || !window.AudioContext) return;
+    try {
+      if (!audio) {
+        audio = new AudioContext();
+        bus = audio.createGain();
+        bus.gain.value = 0.4;
+        bus.connect(audio.createDynamicsCompressor()).connect(audio.destination);
+      }
+      // Tarayıcı, ziyaretçi sayfaya dokunmadan sese izin vermez. Geç kalan ses hiç çalmaz.
+      if (audio.state !== 'running') await Promise.race([audio.resume(), new Promise((done) => { setTimeout(done, 200); })]);
+      if (audio.state !== 'running') return;
+      SOUNDS[name](audio.currentTime + 0.01, bus, arg);
+    } catch { /* ses çalınamazsa site sessiz devam eder */ }
+  }
+  function fade(out, at, dur, peak, attack = 0.01) {
+    const g = audio.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(peak, at + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    g.connect(out);
+    return g;
+  }
+  function tone(out, at, from, to, dur, peak, type = 'sine', attack) {
+    const o = audio.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(from, at);
+    o.frequency.exponentialRampToValueAtTime(to, at + dur);
+    o.connect(fade(out, at, dur, peak, attack));
+    o.start(at); o.stop(at + dur);
+  }
+  function hiss(out, at, from, to, dur, peak, attack) {
+    const buf = audio.createBuffer(1, Math.ceil(audio.sampleRate * dur), audio.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const n = audio.createBufferSource();
+    n.buffer = buf;
+    const f = audio.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(from, at);
+    f.frequency.exponentialRampToValueAtTime(to, at + dur);
+    n.connect(f).connect(fade(out, at, dur, peak, attack));
+    n.start(at);
+  }
+  const SOUNDS = {
+    on: (t, o) => { tone(o, t, 660, 660, 0.12, 0.3); tone(o, t + 0.1, 990, 990, 0.2, 0.3); },
+    // Çarpışma anı, VS animasyonundaki 0,42 saniyeye denk gelir.
+    vs: (t, o) => {
+      hiss(o, t, 300, 2600, 0.42, 0.5, 0.36);
+      const hit = t + 0.42;
+      tone(o, hit, 150, 36, 0.9, 1);
+      hiss(o, hit, 1800, 200, 0.4, 0.9);
+      [523, 787, 1180, 1710].forEach((f) => tone(o, hit, f, f * 0.98, 0.7, 0.09, 'triangle'));
+    },
+    // Tanıtımda sahne değişimi: savrulma ve davul.
+    enter: (t, o) => { hiss(o, t, 500, 3000, 0.3, 0.35, 0.22); tone(o, t + 0.24, 130, 48, 0.45, 0.8); hiss(o, t + 0.24, 900, 250, 0.12, 0.4); },
+    finale: (t, o) => {
+      [0, 0.18, 0.36].forEach((d) => { tone(o, t + d, 120, 60, 0.2, 0.6); hiss(o, t + d, 900, 300, 0.1, 0.3); });
+      tone(o, t + 0.6, 140, 32, 1.4, 1);
+      hiss(o, t + 0.6, 2500, 300, 0.9, 0.7);
+      [196, 294, 392, 587].forEach((f) => tone(o, t + 0.6, f, f, 1.6, 0.1, 'sawtooth', 0.04));
+    },
+    tick: (t, o) => tone(o, t, 1250, 1000, 0.07, 0.35, 'square'),
+    gong: (t, o) => [98, 147, 233, 311, 417].forEach((f, i) => tone(o, t, f, f * 0.985, 3 - i * 0.4, 0.4 / (i + 1))),
+    result: (t, o) => [[0, 587], [0.13, 784], [0.26, 1175]].forEach(([d, f]) => tone(o, t + d, f, f, 0.45, 0.28, 'triangle')),
+    // Her oyuncunun melodisi kimliğinden türetilir, hep aynı kalır.
+    player: (t, o, p) => {
+      let seed = 7;
+      for (const c of p.id + p.name) seed = (Math.imul(seed, 31) + c.charCodeAt(0)) >>> 0;
+      const pick = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor((seed / 2 ** 32) * n); };
+      const root = 262 * 2 ** (pick(8) / 12);
+      const wave = ['triangle', 'square', 'sawtooth'][pick(3)];
+      const gain = wave === 'triangle' ? 0.35 : 0.13;
+      let at = t;
+      for (let i = 0; i < 5; i++) {
+        const f = root * 2 ** ([0, 3, 5, 7, 10, 12, 15][pick(7)] / 12);
+        const len = i === 4 ? 0.45 : [0.11, 0.17][pick(2)];
+        tone(o, at, f, f, len + 0.08, gain, wave);
+        at += len;
+      }
+    },
+    pen: (t, o) => hiss(o, t, 2600 + Math.random() * 900, 3400, 0.09, 0.14, 0.02),
+    erase: (t, o) => [0, 0.12, 0.24].forEach((d, i) => hiss(o, t + d, i % 2 ? 1500 : 900, i % 2 ? 900 : 1500, 0.13, 0.35, 0.04)),
+    champion: (t, o) => {
+      [[0, 392], [0.16, 392], [0.32, 392], [0.48, 523]].forEach(([d, f]) => { tone(o, t + d, f, f, 0.3, 0.16, 'sawtooth', 0.03); tone(o, t + d, f / 2, f / 2, 0.3, 0.2, 'triangle', 0.03); });
+      [262, 523, 659, 784, 1047].forEach((f) => tone(o, t + 0.8, f, f, 2.4, 0.11, 'sawtooth', 0.05));
+      hiss(o, t + 0.8, 5000, 8000, 1.8, 0.25);
+      [1568, 2093, 2637, 3136].forEach((f, i) => tone(o, t + 1.1 + i * 0.13, f, f, 0.6, 0.08));
+    },
+  };
+  function renderSound() {
+    const b = $('soundBtn');
+    b.setAttribute('aria-pressed', soundOn);
+    b.title = soundOn ? 'Ses efektleri açık' : 'Ses efektleri kapalı';
+    b.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5V5.5L7.5 9.5z${soundOn ? 'M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11' : 'M16 9.5l5 5M21 9.5l-5 5'}" /></svg>`;
+  }
+
+  /* ---------- VS ekranı ---------- */
+  let vsRun = 0;
+  async function openVs(m) {
+    if (!m || document.querySelector('dialog[open]')) return;
+    const p1 = player(m.p1Id);
+    const p2 = player(m.p2Id);
+    const rows = table();
+    const done = Boolean(m.winnerId);
+    const scored = done && m.p1Score !== null && m.p2Score !== null;
+    const face = analyse(p1.id).rivals.get(p2.id) || { w: 0, l: 0 };
+    const side = (p, champ) => {
+      const i = rows.findIndex((r) => r.p.id === p.id);
+      const form = rows[i].form.slice(-5);
+      return `<div>${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}<strong>${plink(p)}</strong>
+        <span>${esc([champ || p.main, `${i + 1}. sırada`].filter(Boolean).join(', '))}</span>
+        <span class="vs-form">Son maçları ${form.length ? `<span class="form">${form.map((f) => `<i class="${f === 'G' ? 'w' : 'l'}" title="${f === 'G' ? 'Galibiyet' : 'Mağlubiyet'}">${f}</i>`).join('')}</span>` : 'henüz yok'}</span></div>`;
+    };
+    const lost = (p) => (done && m.winnerId !== p.id ? 'lost' : '');
+    const when = m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : done ? '' : 'Maç saati yakında belli olacak';
+    const sparks = Array.from({ length: 16 }, (_, i) => `<i style="--a:${i * 22.5 + Math.round(Math.random() * 14)}deg;--l:${22 + Math.round(Math.random() * 26)}vmin"></i>`).join('');
+    penClose();
+    $('vsDialog').append($('pen')); // kalem, açık pencerenin üstünde de çizebilsin
+    $('vsDialog').showModal();
+    // Çarpışma, görseller inince başlar.
+    const run = ++vsRun;
+    await Promise.all([m.p1Champ || p1.main, m.p2Champ || p2.main].map((main) => preload({ main }, 'centered')));
+    if (run !== vsRun || !$('vsDialog').open) return;
+    $('vsStage').innerHTML = `
+      <div class="duel vs-duel">
+        <div class="duel-side blue ${lost(p1)}">${champImg(m.p1Champ || p1.main, 'centered')}</div>
+        <div class="duel-side red ${lost(p2)}">${champImg(m.p2Champ || p2.main, 'centered')}</div>
+        <div class="vs-flash" aria-hidden="true">${sparks}</div>
+        <div class="duel-content">
+          <div class="duel-top"><h2>${m.round}. hafta</h2>${when ? `<p>${when}</p>` : ''}${!done && time(m) > Date.now() ? `<div class="count" data-at="${time(m)}"></div>` : ''}</div>
+          <div>
+            <div class="duel-names">${side(p1, m.p1Champ)}${side(p2, m.p2Champ)}</div>
+            <p class="vs-face">${face.w + face.l ? `Aralarındaki maçlar <b>${face.w} - ${face.l}</b>` : 'İlk kez karşılaşıyorlar'}</p>
+          </div>
+        </div>
+        <div class="duel-vs ${scored ? 'has-score' : ''}"><b>${scored ? `${m.p1Score} - ${m.p2Score}` : 'VS'}</b>${CIRCLE}${done ? `<small>${esc(player(m.winnerId).name)} kazandı${m.method ? `<br>${esc(m.method)}` : ''}</small>` : ''}</div>
+      </div>`;
+    tick();
+    play('vs');
+    // Çarpışmanın ardından kazananın melodisi duyulur.
+    if (done) setTimeout(() => { if (run === vsRun && $('vsDialog').open) play('player', player(m.winnerId) || p1); }, 1100);
+  }
+
+  /* ---------- Analiz kalemi (yalnızca moderatör) ---------- */
+  let strokes = [];
+  let stroke = null;
+  let penTool = 'free';
+  let penColor = '#ffe04a';
+  let penFrame = 0;
+  // Çizim sayfaya yapışır: kaydırınca birlikte gider. Pencere içinde kaydırma yoktur.
+  const penShift = () => ($('pen').parentElement === document.body ? [scrollX, scrollY] : [0, 0]);
+  function syncPen() {
+    const ok = Boolean(getSession());
+    if (!ok) penClose();
+    $('pen').hidden = !ok;
+  }
+  function penClear() { strokes = []; stroke = null; penDraw(); }
+  function penClose() {
+    $('penBar').hidden = true;
+    $('penOpen').hidden = false;
+    $('pen').classList.remove('on', 'drawing');
+    penClear();
+  }
+  function penMode() { $('pen').classList.toggle('drawing', !$('penBar').hidden && penTool !== 'move'); }
+  function penDraw() {
+    cancelAnimationFrame(penFrame);
+    penFrame = requestAnimationFrame(() => {
+      const cv = $('penCanvas');
+      const dpr = window.devicePixelRatio || 1;
+      const [w, h] = [Math.round(innerWidth * dpr), Math.round(innerHeight * dpr)];
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      const cx = cv.getContext('2d');
+      const [sx, sy] = penShift();
+      cx.setTransform(1, 0, 0, 1, 0, 0);
+      cx.clearRect(0, 0, w, h);
+      cx.setTransform(dpr, 0, 0, dpr, -sx * dpr, -sy * dpr);
+      cx.lineCap = 'round';
+      cx.lineJoin = 'round';
+      (stroke ? [...strokes, stroke] : strokes).forEach(({ tool, color, pts }) => {
+        const [a, b] = [pts[0], pts[pts.length - 1]];
+        cx.beginPath();
+        if (tool === 'circle') {
+          cx.ellipse((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.abs(b[0] - a[0]) / 2, Math.abs(b[1] - a[1]) / 2, 0, 0, Math.PI * 2);
+        } else if (tool === 'arrow') {
+          const dir = Math.atan2(b[1] - a[1], b[0] - a[0]);
+          const len = Math.min(34, Math.hypot(b[0] - a[0], b[1] - a[1]) / 2);
+          cx.moveTo(...a); cx.lineTo(...b);
+          [2.6, -2.6].forEach((t) => { cx.moveTo(...b); cx.lineTo(b[0] + Math.cos(dir + t) * len, b[1] + Math.sin(dir + t) * len); });
+        } else {
+          cx.moveTo(...a);
+          for (let i = 1; i < pts.length - 1; i++) cx.quadraticCurveTo(...pts[i], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
+          cx.lineTo(...b);
+        }
+        // Açık renkli yerlerde de seçilsin diye altına koyu hat çekilir.
+        cx.strokeStyle = '#0b0910a6'; cx.lineWidth = 10; cx.stroke();
+        cx.strokeStyle = color; cx.lineWidth = 6; cx.stroke();
+      });
+    });
+  }
+  function bindPen() {
+    const cv = $('penCanvas');
+    let scratch = 0;
+    const at = (e) => { const [sx, sy] = penShift(); return [e.clientX + sx, e.clientY + sy]; };
+    cv.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary || e.button) return;
+      cv.setPointerCapture(e.pointerId);
+      stroke = { tool: penTool, color: penColor, pts: [at(e)] };
+      penDraw();
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!stroke || !e.isPrimary) return;
+      stroke.pts.push(at(e));
+      penDraw();
+      if (e.timeStamp - scratch > 70) { scratch = e.timeStamp; play('pen'); }
+    });
+    const finish = (e) => {
+      if (!stroke || !e.isPrimary) return;
+      // Yanlışlıkla dokunma ok ya da daire bırakmasın.
+      if (stroke.tool === 'free' || stroke.pts.length > 2) strokes.push(stroke);
+      stroke = null;
+      penDraw();
+    };
+    cv.addEventListener('pointerup', finish);
+    cv.addEventListener('pointercancel', finish);
+    window.addEventListener('scroll', () => { if (strokes.length) penDraw(); }, { passive: true });
+    window.addEventListener('resize', () => { if (strokes.length) penDraw(); });
+    $('penOpen').addEventListener('click', () => {
+      $('penBar').hidden = false;
+      $('penOpen').hidden = true;
+      $('pen').classList.add('on');
+      if (penTool === 'move') $('penBar').querySelector('[data-tool=free]').click();
+      penMode();
+    });
+    const undo = () => { strokes.pop(); penDraw(); };
+    $('penBar').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const { tool, color } = b.dataset;
+      if (tool || color) {
+        if (tool) penTool = tool; else penColor = color;
+        $('penBar').querySelectorAll(tool ? '[data-tool]' : '[data-color]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+        penMode();
+      } else ({ undo, clear: () => { if (strokes.length) play('erase'); penClear(); }, close: penClose })[b.dataset.do]();
+    });
+    document.addEventListener('keydown', (e) => {
+      if ($('penBar').hidden || e.target.matches('input, textarea, select')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) penClose();
+    });
+    window.addEventListener('storage', (e) => { if (e.key === SESSION_KEY) syncPen(); });
+    syncPen();
+  }
+
   function renderSeasons() {
     $('navSeasons').hidden = !state.archive.length;
     $('seasons').innerHTML = [...state.archive].reverse().map((a) => {
@@ -670,10 +1014,10 @@
       </div>`;
     const sub = !m.date ? '' : done ? fmt(m, { day: 'numeric', month: 'short' }) : `${fmt(m, { day: 'numeric', month: 'short' })}<br>${fmt(m, { hour: '2-digit', minute: '2-digit' })}`;
     return `
-      <article class="match stagger" style="--i:${Math.min(i, 12)}">
+      <article class="match stagger" data-vs="${esc(m.id)}" style="--i:${Math.min(i, 12)}">
         <div class="match-row">
           ${side(p1, m.p1Champ, 'p1')}
-          <div class="mid">${scored ? `${m.p1Score} - ${m.p2Score}` : done ? 'Bitti' : 'VS'}${sub ? `<small>${sub}</small>` : ''}</div>
+          <button type="button" class="mid" title="VS ekranını aç"><span class="sr">${esc(p1.name)} ve ${esc(p2.name)} VS ekranını aç: </span>${scored ? `${m.p1Score} - ${m.p2Score}` : done ? 'Bitti' : 'VS'}${sub ? `<small>${sub}</small>` : ''}</button>
           ${side(p2, m.p2Champ, 'p2')}
         </div>
         ${done && m.method ? `<div class="match-note">${esc(m.method)}</div>` : ''}
@@ -722,6 +1066,7 @@
       }).join('')}</tbody></table></div>`;
   }
 
+  const CIRCLE = '<svg viewBox="0 0 170 130" aria-hidden="true"><path class="ink" pathLength="1" d="M118 14C70 0 14 22 10 64s44 56 84 52 70-32 64-66S108 6 62 16" /></svg>';
   function renderBanner(rows) {
     if (offline) {
       $('banner').innerHTML = '<div class="banner-solo"><div class="wrap"><h1>Veriler alınamadı</h1><p>Sunucuya ulaşılamıyor. Bağlantı gelince sayfa kendiliğinden güncellenir.</p></div></div>';
@@ -758,7 +1103,7 @@
           <div class="duel-top"><h1>Önümüzdeki haftanın maçı</h1><p>${esc([state.settings.season, `${m.round}. hafta`].filter(Boolean).join(', '))}</p></div>
           <div class="duel-names">${name(p1)}${name(p2)}</div>
         </div>
-        <div class="duel-vs"><b>VS</b><svg viewBox="0 0 170 130" aria-hidden="true"><path class="ink" pathLength="1" d="M118 14C70 0 14 22 10 64s44 56 84 52 70-32 64-66S108 6 62 16" /></svg></div>
+        <button type="button" class="duel-vs" data-vs="${esc(m.id)}" aria-label="VS ekranını aç" title="VS ekranını aç"><b>VS</b>${CIRCLE}</button>
       </div>
       <div class="duel-bar"><div class="wrap">
         <p>${m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Maç saati yakında belli olacak'}</p>
@@ -768,6 +1113,17 @@
     tick();
   }
 
+  let lastSec = Infinity;
+  // Haftanın maçına son 10 saniye kala tik tak, saat gelince gong.
+  function countdownSound() {
+    const m = featured();
+    const sec = m?.date ? Math.ceil((time(m) - Date.now()) / 1000) : Infinity;
+    if (sec === lastSec) return;
+    const quiet = document.hidden || $('page-ana').hidden || document.querySelector('dialog[open]');
+    if (!quiet && sec > 0 && sec <= 10) play('tick');
+    if (!quiet && sec <= 0 && lastSec > 0 && lastSec <= 10) play('gong');
+    lastSec = sec;
+  }
   function tick() {
     document.querySelectorAll('.count[data-at]').forEach(tickBox);
   }
@@ -822,8 +1178,8 @@
   }
   // Dik ekranda şampiyonu ortalayan görsel kullanılır.
   const artKind = () => (innerHeight > innerWidth ? 'centered' : 'splash');
-  function preload(p) {
-    const src = champImg(p.main, artKind()).match(/src="([^"]+)"/)?.[1];
+  function preload(p, kind = artKind()) {
+    const src = champImg(p.main, kind).match(/src="([^"]+)"/)?.[1];
     if (!src) return null;
     const img = new Image();
     img.src = src;
@@ -842,12 +1198,14 @@
     return runShow('Oyuncu tanıtımı', cast.length, beat, async ({ scene, wait, mark }) => {
       const ready = cast.map(preload);
       scene(opening(season, title, `${cast.length} oyuncu, tek şampiyon`), 'opening');
+      play('enter');
       await wait(2300);
       for (let i = 0; i < cast.length; i++) {
         await ready[i];
         await wait(0);
         const p = cast[i];
         scene(playerScene(p, p.tagline, [p.main, p.riotId].filter(Boolean).join(', ')), i % 2 ? 'red' : 'blue');
+        play('enter');
         mark(i);
         await wait(beat);
       }
@@ -855,6 +1213,7 @@
         <div class="intro-end"><h2>${first ? 'Lig başlıyor' : 'Lig yakında başlıyor'}</h2>
           ${first ? `<p>${fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p><div class="count" data-at="${time(first)}"></div>` : ''}</div>`, 'finale');
       $('introClose').textContent = 'Siteye gir';
+      play('finale');
       tick();
       await wait(9000);
     });
@@ -875,12 +1234,14 @@
         mark(i);
         if (r.place > 1) {
           scene(playerScene(r.p, `${r.place}. sırada bitirdi`, `${r.points} puan, ${r.wins} galibiyet`), i % 2 ? 'red' : 'blue');
+          play('enter');
           await wait(2600);
         } else {
           const confetti = Array.from({ length: 70 }, () => `<i style="left:${Math.random() * 100}%;--d:${(Math.random() * 4).toFixed(2)}s;--t:${(3 + Math.random() * 3).toFixed(2)}s;--r:${Math.round(Math.random() * 900 - 450)}deg;--x:${Math.round(Math.random() * 16 - 8)}vw"></i>`).join('');
           scene(`${champImg(r.p.main, artKind())}<div class="confetti" aria-hidden="true">${confetti}</div>
             <div class="crown">${icon('cup')}<p>${esc(state.settings.season)} şampiyonu</p><h2>${esc(r.p.name)}</h2>${UNDERLINE}<p>${r.points} puan, ${r.wins} galibiyet, ${r.losses} mağlubiyet</p></div>`, 'champion');
           $('introClose').textContent = 'Siteye gir';
+          play('champion');
           await wait(14000);
         }
       }
@@ -901,19 +1262,54 @@
     if (champ) playChampion(); else playIntro();
   }
 
-  function renderTicker(rows) {
-    const items = finished().slice(0, 6).map((m) => {
-      const w = player(m.winnerId);
-      const l = player(m.winnerId === m.p1Id ? m.p2Id : m.p1Id);
-      const scored = m.p1Score !== null && m.p2Score !== null;
-      const s = scored ? ` ${Math.max(m.p1Score, m.p2Score)}-${Math.min(m.p1Score, m.p2Score)}` : '';
-      return `${m.round}. hafta: ${w.name}${s} ${l.name}${s ? '' : ' karşısında kazandı'}`;
+  // Haberler elle yazılmaz, sonuçlardan ve fikstürden çıkar.
+  function news(rows, badges) {
+    if (offline || !rows.length) return [];
+    const { event, season } = state.settings;
+    const done = finished();
+    const out = [];
+    const end = seasonEnd(rows);
+    const next = featured();
+    const tied = rows.filter((r) => r.tiedTop);
+    if (end?.champion) out.push(`${season || 'Ligin'} şampiyonu ${end.champion.p.name}`);
+    if (next) {
+      const names = `${player(next.p1Id).name} - ${player(next.p2Id).name}`;
+      const today = next.date && new Date(next.date).toDateString() === new Date().toDateString();
+      out.push(today ? `Bugün maç var: ${names}, saat ${fmt(next, { hour: '2-digit', minute: '2-digit' })}`
+        : `Sıradaki maç: ${names}${next.date ? `, ${fmt(next, { day: 'numeric', month: 'long', weekday: 'long', hour: '2-digit', minute: '2-digit' })}` : ''}`);
+    }
+    if (event.title) out.push(`Haftanın olayı: ${event.title}`);
+    if (!done.length) out.push(`${rows.length} oyuncu masada, ilk sonuç bekleniyor`);
+    else if (!end) {
+      if (tied.length) out.push(`Zirvede eşitlik var: ${[rows[0], ...tied].map((r) => r.p.name).join(', ')}`);
+      else if (rows[1]) {
+        const gap = rows[0].points - rows[1].points;
+        out.push(`Zirvede ${rows[0].p.name} var, ${rows[1].p.name} ${gap ? `${gap} puan geride` : 'aynı puanla ensesinde'}`);
+      }
+    }
+    done.slice(0, 5).forEach((m) => {
+      const w = player(m.winnerId).name;
+      const l = player(m.winnerId === m.p1Id ? m.p2Id : m.p1Id).name;
+      const s = m.p1Score !== null && m.p2Score !== null ? `${Math.max(m.p1Score, m.p2Score)}-${Math.min(m.p1Score, m.p2Score)}` : '';
+      out.push(`${m.round}. hafta: ${s ? `${w} ${s} ${l}` : `${w}, ${l} karşısında kazandı`}`);
     });
-    if (items.length && rows[0]) items.unshift(`Lider ${rows[0].p.name}, ${rows[0].points} puan`);
-    if (!items.length) { $('ticker').innerHTML = ''; return; }
-    while (items.length < 8) items.push(...items);
+    rows.forEach(({ p }) => {
+      const { streak } = analyse(p.id);
+      if (streak >= 2) out.push(`${p.name} ${streak} maçtır yenilmiyor`);
+      if (streak <= -2) out.push(`${p.name} ${-streak} maçtır galibiyet arıyor`);
+      badges.get(p.id).filter((b) => ['drop', 'tower', 'coin', 'broom'].includes(b.ico)).forEach((b) => out.push(`${p.name} ${b.why}`));
+    });
+    return out;
+  }
+  function renderTicker(rows, badges) {
+    let items = news(rows, badges);
+    if (!items.length) { $('ticker').innerHTML = ''; $('ticker').dataset.now = ''; return; }
+    const once = items;
+    while (items.length < 8) items = items.concat(once);
     const run = items.map((t) => `<span>${esc(t)}</span>`).join('');
-    $('ticker').innerHTML = `<div class="ticker"><strong>Son durum</strong><div class="ticker-view"><div class="ticker-track" style="--dur:${items.length * 5}s">${run}<div aria-hidden="true" style="display:contents">${run}</div></div></div></div>`;
+    const html = `<div class="ticker"><strong>Haberler</strong><div class="ticker-view"><div class="ticker-track" style="--dur:${Math.round(items.join('').length / 7 + items.length)}s">${run}<div aria-hidden="true" style="display:contents">${run}</div></div></div></div>`;
+    // Haber değişmediyse bant başa sarmaz.
+    if ($('ticker').dataset.now !== html) { $('ticker').innerHTML = html; $('ticker').dataset.now = html; }
   }
 
   function renderEvent() {
@@ -950,10 +1346,11 @@
     $('footerSeason').textContent = [s.title, s.season].filter(Boolean).join(', ');
 
     renderBanner(rows);
-    renderTicker(rows);
+    renderLook();
     renderEvent();
     renderSeasons();
     const badges = allBadges(rows);
+    renderTicker(rows, badges);
     if (profileId) renderProfile(rows, badges);
     renderDuo(rows, badges);
     renderLeague(rows);
@@ -1072,6 +1469,7 @@
     $('eventClearBtn').hidden = !s.event.title;
     $('nextSeason').value = s.season.replace(/\d+(?!.*\d)/, (n) => Number(n) + 1);
     $('adminSeasons').innerHTML = state.archive.map((a) => `<div class="ap" data-id="${esc(a.id)}"><div><b>${esc(a.season)}</b><small>Şampiyon ${esc(a.table[0].name)}</small></div><button type="button" class="btn btn-danger">Arşivden sil</button></div>`).join('');
+    $('lookPick').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.look === s.look));
     $('cfgTitle').value = s.title;
     $('cfgSeason').value = s.season;
     $('cfgSubtitle').value = s.subtitle;
@@ -1154,6 +1552,9 @@
     const [name, arg, arg2] = (location.hash.replace(/^#\/?/, '') || 'ana').split('/');
     const page = $(`page-${name}`) || $('page-ana');
     profileId = '';
+    if (name !== 'oyuncu') applyTheme(null);
+    if ($('vsDialog').open) $('vsDialog').close();
+    penClear();
     if (name === 'oyuncu') {
       try { profileId = decodeURIComponent(arg || ''); } catch { /* bozuk adres: bulunamadı yazar */ }
       const rows = table();
@@ -1174,6 +1575,7 @@
       const on = `page-${a.dataset.route}` === page.id || (['oyuncu', 'karsilastir'].includes(name) && a.dataset.route === 'oyuncular');
       if (on) { a.setAttribute('aria-current', 'page'); label = a.textContent; a.parentElement.scrollLeft = a.offsetLeft - a.parentElement.offsetLeft - 60; } else a.removeAttribute('aria-current');
     });
+    if (name === 'oyuncu' && player(profileId)) play('player', player(profileId));
     if (name === 'oyuncu') label = player(profileId)?.name || 'Oyuncu bulunamadı';
     if (name === 'karsilastir') label = 'Karşılaştır';
     document.title = page.id === 'page-ana' ? `${state.settings.title} | LoL 1v1` : `${label} | ${state.settings.title}`;
@@ -1186,13 +1588,25 @@
     const sync = async () => {
       if (document.hidden || dirty || saving) return;
       try {
-        if (await pull()) { renderSite(); if ($('adminDialog').open) renderAdmin(); else autoShow(); }
+        const waiting = new Set(pending().map((m) => m.id));
+        if (await pull()) {
+          renderSite();
+          if ($('adminDialog').open) renderAdmin();
+          else {
+            const fresh = state.matches.filter((m) => m.winnerId && waiting.has(m.id));
+            if (fresh.length) {
+              play('result');
+              toast(fresh.length > 1 ? `${fresh.length} yeni sonuç geldi.` : `Yeni sonuç: ${player(fresh[0].winnerId).name} kazandı.`);
+            }
+            autoShow();
+          }
+        }
       } catch { /* bir sonraki denemede alınır */ }
     };
     setInterval(sync, 30000);
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('beforeunload', (e) => { if (dirty || saving) e.preventDefault(); });
-    setInterval(tick, 1000);
+    setInterval(() => { tick(); countdownSound(); }, 1000);
 
     document.querySelector('.filters .segmented').addEventListener('click', (e) => {
       const b = e.target.closest('button');
@@ -1204,6 +1618,25 @@
     $('playerFilter').addEventListener('change', (e) => { playerFilter = e.target.value; renderFixtures(); });
 
     $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); if (e.target.closest('#playChampBtn')) playChampion(); });
+    document.querySelector('main').addEventListener('click', (e) => {
+      const box = !e.target.closest('a') && e.target.closest('[data-vs]');
+      if (box) openVs(state.matches.find((m) => m.id === box.dataset.vs));
+    });
+    $('vsDialog').addEventListener('click', (e) => { if (e.target.closest('a')) $('vsDialog').close(); });
+    $('vsDialog').addEventListener('close', () => {
+      vsRun++;
+      penClose();
+      document.body.append($('pen'));
+      $('vsStage').innerHTML = '';
+    });
+    bindPen();
+    renderSound();
+    $('soundBtn').addEventListener('click', () => {
+      soundOn = !soundOn;
+      store.set(SOUND_KEY, soundOn ? '1' : '0');
+      renderSound();
+      play('on');
+    });
     $('introClose').addEventListener('click', () => $('intro').close());
     $('intro').addEventListener('close', () => {
       showRun++;
@@ -1233,6 +1666,7 @@
       if (dirty && !confirm('Kaydedilmemiş değişiklik var. Yine de çıkılsın mı?')) return;
       const s = getSession();
       store.del(SESSION_KEY);
+      syncPen();
       if (s) api('/auth/v1/logout?scope=local', { method: 'POST', token: s.token }).catch(() => {});
       $('adminDialog').close();
       if (dirty) { dirty = false; pull().then(renderSite).catch(() => {}); }
@@ -1344,7 +1778,7 @@
     /* Oyuncular */
     $('playerForm').addEventListener('submit', (e) => {
       e.preventDefault();
-      const data = { name: $('pName').value.trim(), riotId: $('pRiotId').value.trim(), main: $('pMain').value.trim(), tagline: $('pTagline').value.trim() };
+      const data = { name: $('pName').value.trim(), riotId: $('pRiotId').value.trim(), main: $('pMain').value.trim(), tagline: $('pTagline').value.trim(), theme: $('pThemeAuto').checked ? '' : $('pTheme').value };
       if (!data.name) return;
       const old = player($('editPlayerId').value);
       if (old) Object.assign(old, data);
@@ -1363,6 +1797,8 @@
         $('pRiotId').value = p.riotId;
         $('pMain').value = p.main;
         $('pTagline').value = p.tagline;
+        $('pThemeAuto').checked = !p.theme;
+        $('pTheme').value = p.theme || p.color;
         $('playerFormTitle').textContent = `${p.name} düzenleniyor`;
         $('playerSubmit').textContent = 'Değişiklikleri kaydet';
         $('cancelEditBtn').hidden = false;
@@ -1457,6 +1893,12 @@
       if (!a || !confirm(`${a.season} arşivden silinsin mi? Bu geri alınamaz.`)) return;
       state.archive = state.archive.filter((x) => x !== a);
       commit('Sezon arşivden silindi.');
+    });
+    $('lookPick').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.dataset.look === state.settings.look) return;
+      state.settings.look = b.dataset.look;
+      commit(`${b.textContent.trim()} teması yayında.`);
     });
     $('resetScoresBtn').addEventListener('click', () => {
       if (!confirm('Bütün sonuçlar ve elle düzeltmeler silinsin mi? Fikstür kalır.')) return;

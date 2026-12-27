@@ -40,14 +40,15 @@
         <a href="#/istatistikler" data-route="istatistikler">İstatistikler</a>
         <a href="#/sezonlar" data-route="sezonlar" id="navSeasons" hidden>Sezonlar</a>
       </nav>
+      <button id="soundBtn" class="btn btn-quiet sound-btn" type="button" aria-pressed="false" aria-label="Ses efektleri" title="Ses efektleri"></button>
       <button id="openAdminBtn" class="btn btn-quiet" type="button">Moderatör</button>
     </div>
+    <div id="lights" class="lights" aria-hidden="true"></div>
   </header>
 
   <main>
     <section class="page" id="page-ana" hidden>
       <div id="banner"></div>
-      <div id="ticker"></div>
       <section id="event" class="event" aria-labelledby="eventLabel" hidden></section>
       <div class="wrap home-grid">
         <div>
@@ -79,6 +80,7 @@
           <select id="playerFilter" class="input" aria-label="Oyuncuya göre filtrele"></select>
         </div>
       </div>
+      <p class="fixture-tip">Bir maça dokun, VS ekranı açılsın.</p>
       <div id="fixtures"></div>
     </section>
 
@@ -122,6 +124,36 @@
       <span>Hayran yapımı eğlence sitesi. Riot Games ile bağlantısı yoktur, şampiyon görselleri Riot Games'e aittir.</span>
     </div>
   </footer>
+
+  <!-- Kayan haber bandı, bütün sayfaların altında durur -->
+  <div id="ticker" class="ticker-dock"></div>
+  <div id="snow" class="snow" aria-hidden="true"></div>
+
+  <!-- Analiz kalemi, sadece moderatör girişi yapılmışken görünür -->
+  <div id="pen" class="pen" hidden>
+    <canvas id="penCanvas"></canvas>
+    <button type="button" id="penOpen" class="pen-open" aria-label="Analiz kalemini aç" title="Analiz kalemi"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19zM14 6l4 4" /></svg></button>
+    <div id="penBar" class="pen-bar" role="toolbar" aria-label="Analiz kalemi" hidden>
+      <button type="button" data-tool="free" aria-pressed="true">Kalem</button>
+      <button type="button" data-tool="arrow" aria-pressed="false">Ok</button>
+      <button type="button" data-tool="circle" aria-pressed="false">Daire</button>
+      <button type="button" data-tool="move" aria-pressed="false" title="Çizimler dururken sayfada gezin">Gez</button>
+      <span class="pen-colors">
+        <button type="button" data-color="#ffe04a" style="--p:#ffe04a" aria-pressed="true" aria-label="Sarı"></button>
+        <button type="button" data-color="#5b93ff" style="--p:#5b93ff" aria-pressed="false" aria-label="Mavi"></button>
+        <button type="button" data-color="#ff4d62" style="--p:#ff4d62" aria-pressed="false" aria-label="Kırmızı"></button>
+      </span>
+      <button type="button" data-do="undo">Geri al</button>
+      <button type="button" data-do="clear">Temizle</button>
+      <button type="button" data-do="close">Kapat</button>
+    </div>
+  </div>
+
+  <!-- VS ekranı -->
+  <dialog id="vsDialog" class="vs-dialog" aria-label="VS ekranı">
+    <div id="vsStage"></div>
+    <button type="button" class="btn btn-quiet vs-close" data-close>Kapat</button>
+  </dialog>
 
   <!-- Lig başlayana kadar oynayan tanıtım -->
   <dialog id="intro" class="intro" aria-label="Tanıtım">
@@ -215,6 +247,8 @@
               <label class="field"><span>Ana şampiyon (görseli belirler)</span><input type="text" id="pMain" class="input" maxlength="24" list="championList" /></label>
               <label class="field"><span>Lakap veya laf</span><input type="text" id="pTagline" class="input" maxlength="48" /></label>
             </div>
+            <label class="check"><input type="checkbox" id="pThemeAuto" checked /> Profil sayfasının rengi ana şampiyondan alınsın</label>
+            <label class="field theme-field"><span>Profil sayfasının rengi</span><input type="color" id="pTheme" class="input" value="#4fc9bd" /></label>
             <div class="actions">
               <button type="button" id="cancelEditBtn" class="btn btn-quiet" hidden>Vazgeç</button>
               <button type="submit" id="playerSubmit" class="btn btn-main">Oyuncuyu ekle</button>
@@ -242,7 +276,7 @@
         <div class="tab" id="tab-event" hidden>
           <form id="eventForm" class="admin-block">
             <div class="admin-sub"><h3>Haftanın olayı</h3><span id="eventState"></span></div>
-            <p class="note">Ana sayfada kayan bandın altında görünür. Her hafta üstüne yenisini yazabilirsin.</p>
+            <p class="note">Ana sayfada haftanın maçının altında görünür. Her hafta üstüne yenisini yazabilirsin.</p>
             <label class="field"><span>Başlık</span><input type="text" id="evTitle" class="input" maxlength="80" placeholder="Örn: Ahmet 12 saniyede ilk kanı verdi" required /></label>
             <label class="field"><span>Ne oldu?</span><textarea id="evText" class="input" rows="5" maxlength="600"></textarea></label>
             <div class="grid-2">
@@ -265,6 +299,15 @@
             <label class="field"><span>Kurallar</span><textarea id="cfgRules" class="input" rows="3" maxlength="300"></textarea></label>
             <button type="submit" class="btn btn-main">Ayarları kaydet</button>
           </form>
+          <div class="admin-block">
+            <h3>Site teması</h3>
+            <p class="note">Tıkladığın an herkes için değişir.</p>
+            <div id="lookPick" class="look-pick" role="group" aria-label="Site teması">
+              <button type="button" data-look="" aria-pressed="true"><i></i>Varsayılan</button>
+              <button type="button" data-look="yilbasi" aria-pressed="false"><i></i>Yeşil yılbaşı</button>
+              <button type="button" data-look="kirmizi" aria-pressed="false"><i></i>Kırmızı yılbaşı</button>
+            </div>
+          </div>
           <form id="archiveForm" class="admin-block">
             <h3>Sezonu bitir</h3>
             <p class="note">Şampiyon, puan durumu ve bütün sonuçlar "Sezonlar" sayfasına taşınır. Oyuncular kalır, fikstür ve puanlar yeni sezon için boşalır.</p>
