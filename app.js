@@ -602,6 +602,42 @@
     }
     return null;
   }
+  // Kartların ortak tuvali: koyu zemin, yazı ve çizgi araçları, üstte turnuva adı, altta site adresi.
+  const cardFonts = () => ['italic 800 80px "Barlow Condensed"', '600 30px "Barlow"'].map((f) => document.fonts.load(f, 'İışğ').catch(() => {}));
+  function newCard(W, H) {
+    const cv = Object.assign(document.createElement('canvas'), { width: W, height: H });
+    const c = cv.getContext('2d');
+    const big = (n) => `italic 800 ${n}px "Barlow Condensed", "Arial Narrow", sans-serif`;
+    const body = (n) => `600 ${n}px "Barlow", sans-serif`;
+    c.fillStyle = '#0e0c13';
+    c.fillRect(0, 0, W, H);
+    // Uzun isimler sığana kadar küçülür.
+    const text = (t, x, y, size, max, { align = 'center', color = '#f5f2fa', font = big } = {}) => {
+      let n = size;
+      do { c.font = font(n); n -= 4; } while (n > 16 && c.measureText(t).width > max);
+      c.textAlign = align;
+      c.fillStyle = color;
+      c.fillText(t, x, y);
+    };
+    const line = (x, y, w) => {
+      c.beginPath();
+      c.moveTo(x, y + 5);
+      c.bezierCurveTo(x + w * 0.2, y - 6, x + w * 0.5, y - 5, x + w, y + 1);
+      c.strokeStyle = '#ffe04a'; c.lineWidth = 9; c.lineCap = 'round';
+      c.stroke();
+    };
+    const frame = (sub) => {
+      c.textBaseline = 'alphabetic';
+      c.shadowColor = '#000a';
+      c.shadowBlur = 24;
+      text(state.settings.title, W / 2, 130, 96, 900);
+      line(W / 2 - 230, 160, 460);
+      if (sub) text(sub, W / 2, 222, 38, 900, { font: body });
+      if (location.host) text(location.host, W / 2, 1300, 30, 900, { font: body });
+    };
+    const png = () => new Promise((ok, no) => { cv.toBlob((blob) => (blob ? ok(blob) : no(new Error('Kart çizilemedi'))), 'image/png'); });
+    return { c, body, text, frame, png };
+  }
   async function drawCard(m) {
     const W = 1080;
     const H = 1350;
@@ -609,14 +645,9 @@
     const p2 = player(m.p2Id);
     const [a, b] = await Promise.all([
       loadArt(m.p1Champ || p1.main), loadArt(m.p2Champ || p2.main),
-      ...['italic 800 80px "Barlow Condensed"', '600 30px "Barlow"'].map((f) => document.fonts.load(f, 'İışğ').catch(() => {})),
+      ...cardFonts(),
     ]);
-    const cv = Object.assign(document.createElement('canvas'), { width: W, height: H });
-    const c = cv.getContext('2d');
-    const big = (n) => `italic 800 ${n}px "Barlow Condensed", "Arial Narrow", sans-serif`;
-    const body = (n) => `600 ${n}px "Barlow", sans-serif`;
-    c.fillStyle = '#0e0c13';
-    c.fillRect(0, 0, W, H);
+    const { c, body, text, frame, png } = newCard(W, H);
     const half = (img, pts, x, color, dark) => {
       c.save();
       c.beginPath();
@@ -639,28 +670,7 @@
     half(a, [[0, 0], [W * 0.575, 0], [W * 0.415, H], [0, H]], 0, '#1c3f91', '#0d2158');
     half(b, [[W * 0.585, 0], [W, 0], [W, H], [W * 0.425, H]], W * 0.42, '#8f1d2e', '#580c19');
 
-    c.textBaseline = 'alphabetic';
-    c.shadowColor = '#000a';
-    c.shadowBlur = 24;
-    // Uzun isimler sığana kadar küçülür.
-    const text = (t, x, y, size, max, { align = 'center', color = '#f5f2fa', font = big } = {}) => {
-      let n = size;
-      do { c.font = font(n); n -= 4; } while (n > 16 && c.measureText(t).width > max);
-      c.textAlign = align;
-      c.fillStyle = color;
-      c.fillText(t, x, y);
-    };
-    const line = (x, y, w) => {
-      c.beginPath();
-      c.moveTo(x, y + 5);
-      c.bezierCurveTo(x + w * 0.2, y - 6, x + w * 0.5, y - 5, x + w, y + 1);
-      c.strokeStyle = '#ffe04a'; c.lineWidth = 9; c.lineCap = 'round';
-      c.stroke();
-    };
-    const { title, season } = state.settings;
-    text(title, W / 2, 130, 96, 900);
-    line(W / 2 - 230, 160, 460);
-    text([season, `${m.round}. hafta`].filter(Boolean).join(', '), W / 2, 222, 38, 900, { font: body });
+    frame([state.settings.season, `${m.round}. hafta`].filter(Boolean).join(', '));
 
     const done = Boolean(m.winnerId);
     const scored = done && m.p1Score !== null && m.p2Score !== null;
@@ -682,24 +692,74 @@
     });
     const note = done ? m.method : m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Tarih yakında';
     if (note) text(note, W / 2, 945, 38, 700, { font: body, color: '#ffe04a' });
-    if (location.host) text(location.host, W / 2, 1300, 30, 900, { font: body });
-    return new Promise((ok, no) => { cv.toBlob((blob) => (blob ? ok(blob) : no(new Error('Kart çizilemedi'))), 'image/png'); });
+    return png();
+  }
+  // Tanıtımın sonundaki kadro: herkes yan yana, kalabalıksa iki ya da daha çok sıra.
+  async function drawLineup() {
+    const W = 1080;
+    const H = 1350;
+    const cast = state.players;
+    const arts = (await Promise.all([Promise.all(cast.map((p) => loadArt(p.main))), ...cardFonts()]))[0];
+    const { c, body, text, frame, png } = newCard(W, H);
+    const lines = cast.length < 4 ? 1 : Math.max(2, Math.ceil(cast.length / 4)); // dar sütunda yüzler kesilir
+    const per = Math.ceil(cast.length / lines);
+    const [top, bottom, gap, lean] = [262, 1110, 10, 56];
+    const h = (bottom - top - gap * (lines - 1)) / lines;
+    cast.forEach((p, i) => {
+      const row = Math.floor(i / per);
+      const n = Math.min(per, cast.length - row * per);
+      const w = (W - 80 - lean - gap * (n - 1)) / n;
+      const x = 40 + (i % per) * (w + gap);
+      const y = top + row * (h + gap);
+      c.save();
+      c.beginPath();
+      [[x + lean, y], [x + lean + w, y], [x + w, y + h], [x, y + h]].forEach(([px, py], k) => (k ? c.lineTo(px, py) : c.moveTo(px, py)));
+      c.clip();
+      c.fillStyle = p.color;
+      c.fillRect(x, y, w + lean, h);
+      const img = arts[i];
+      if (img) {
+        const k = Math.max((w + lean) / img.width, h / img.height);
+        c.drawImage(img, x + (w + lean - img.width * k) / 2, y + (h - img.height * k) * 0.2, img.width * k, img.height * k);
+      } else text(p.name.trim().slice(0, 2).toLocaleUpperCase('tr'), x + (w + lean) / 2, y + h / 2, 150, w * 0.8, { color: '#0e0c13' });
+      const g = c.createLinearGradient(0, y + h * 0.5, 0, y + h);
+      g.addColorStop(0, '#0e0c1300'); g.addColorStop(0.7, '#0e0c13d8'); g.addColorStop(1, '#0e0c13');
+      c.fillStyle = g;
+      c.fillRect(x, y, w + lean, h);
+      c.fillStyle = p.color;
+      c.fillRect(x, y + h - 8, w + lean, 8);
+      c.restore();
+      c.shadowColor = '#000a';
+      c.shadowBlur = 16;
+      text(p.name, x + w / 2 + 8, y + h - (p.main ? 66 : 34), 76, w - 22);
+      if (p.main) text(p.main, x + w / 2 + 4, y + h - 28, 26, w - 26, { font: body, color: '#d8d2e4' });
+      c.shadowBlur = 0;
+    });
+    frame(state.settings.season);
+    const first = preseason() && firstMatch();
+    text(!preseason() ? `${cast.length} oyuncu, tek şampiyon` : first ? 'Lig başlıyor' : 'Lig yakında başlıyor', W / 2, first ? 1200 : 1220, 84, 960);
+    if (first) text(fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }), W / 2, 1250, 36, 900, { font: body, color: '#ffe04a' });
+    return png();
   }
   let cardUrl = '';
-  async function openCard(m) {
+  function openCard(m) {
     const names = `${player(m.p1Id).name} - ${player(m.p2Id).name}`;
+    return showCard(names, `analiz-masasi-${m.round}-hafta-${slug(names) || 'mac'}.png`, () => drawCard(m));
+  }
+  const openLineup = () => showCard('Kadro', 'analiz-masasi-kadro.png', drawLineup);
+  async function showCard(label, fileName, draw) {
     const dialog = $('cardDialog');
     $('cardBox').innerHTML = '<p>Kart hazırlanıyor...</p>';
     $('cardSave').hidden = true;
     $('cardShare').hidden = true;
     dialog.showModal();
     try {
-      const blob = await drawCard(m);
+      const blob = await draw();
       if (!dialog.open) return;
       URL.revokeObjectURL(cardUrl);
       cardUrl = URL.createObjectURL(blob);
-      $('cardBox').innerHTML = `<img src="${cardUrl}" alt="${esc(names)} paylaşım kartı" />`;
-      const file = new File([blob], `analiz-masasi-${m.round}-hafta-${slug(names) || 'mac'}.png`, { type: 'image/png' });
+      $('cardBox').innerHTML = `<img src="${cardUrl}" alt="${esc(label)} paylaşım kartı" />`;
+      const file = new File([blob], fileName, { type: 'image/png' });
       $('cardSave').href = cardUrl;
       $('cardSave').download = file.name;
       $('cardSave').hidden = false;
@@ -1195,8 +1255,7 @@
   /* ---------- Lig başlayana kadar oynayan tanıtım ---------- */
   const firstMatch = () => state.matches.filter((m) => m.date && !m.winnerId).sort((a, b) => time(a) - time(b))[0];
   function preseason() {
-    const first = firstMatch();
-    return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId || m.startedAt) && (!first || time(first) > Date.now());
+    return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId || m.startedAt);
   }
 
   // Tam ekran gösteri: script sahneleri sırayla kurar, pencere kapanınca wait() akışı keser.
@@ -1265,11 +1324,13 @@
       }
       scene(`<div class="lineup">${cast.map((p, i) => `<div style="--c:${p.color};--i:${i}">${champImg(p.main, 'loading').replace('loading="lazy"', '')}<b>${esc(p.name)}</b></div>`).join('')}</div>
         <div class="intro-end"><h2>${first ? 'Lig başlıyor' : 'Lig yakında başlıyor'}</h2>
-          ${first ? `<p>${fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p><div class="count" data-at="${time(first)}"></div>` : ''}</div>`, 'finale');
+          ${first ? `<p>${fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p><div class="count" data-at="${time(first)}"></div>` : ''}
+          <button type="button" class="btn btn-quiet" data-lineup>Kadroyu paylaş</button></div>`, 'finale');
       $('introClose').textContent = 'Siteye gir';
       play('finale');
       tick();
       await wait(9000);
+      while ($('cardDialog').open) await wait(500); // paylaşırken arkadaki gösteri kapanmasın
     });
   }
 
@@ -1420,20 +1481,28 @@
     playChampion();
   }
 
-  // Her ziyarette bir kez, sadece ana sayfada kendiliğinden oynar.
-  function autoShow() {
-    if ($('page-ana').hidden || offline || document.querySelector('dialog[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // Kendiliğinden oynayan gösteriler. Moderatör sezonun ilk maçını başlatana kadar oyuncu tanıtımı
+  // siteye her girişte, hangi sayfadan girilirse girilsin oynar. Diğerleri sadece ana sayfada, sekmede bir kez.
+  let introShown = false; // bu girişte oynadı mı
+  function autoShow(entering = false) {
+    if (offline || document.querySelector('dialog[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const home = !$('page-ana').hidden;
+    if (preseason()) {
+      if (introShown || !(entering || home)) return;
+      introShown = true;
+      playIntro();
+      return;
+    }
+    if (!home) return;
     const live = state.matches.find((m) => isLive(m) && Math.abs(Date.now() - m.startedAt) < 10 * 6e4);
     if (live && firstLook(live)) { playMatch(live); return; }
     const champ = publicEnd()?.champion;
-    const key = champ ? CHAMP_KEY : 'analiz_masasi_intro';
-    if (!champ && !preseason()) return;
-    const mark = champ ? champMark(champ) : '1';
+    if (!champ) return;
     try {
-      if (sessionStorage.getItem(key) === mark) return;
-      sessionStorage.setItem(key, mark);
+      if (sessionStorage.getItem(CHAMP_KEY) === champMark(champ)) return;
+      sessionStorage.setItem(CHAMP_KEY, champMark(champ));
     } catch { return; }
-    if (champ) playChampion(); else playIntro();
+    playChampion();
   }
 
   // Haberler elle yazılmaz, sonuçlardan ve fikstürden çıkar.
@@ -1542,6 +1611,7 @@
     $('pointsHint').textContent = `Galibiyet ${s.winPoints} puan, mağlubiyet ${s.lossPoints} puan. Puan eşitse skor averajı (2-0 galibiyet +2, 2-1 galibiyet +1), sonra aralarındaki maç belirler.`;
     $('standings').innerHTML = tableHtml(rows) + diffHtml(rows);
     $('playersHint').textContent = `${players.length} kişi masada`;
+    $('lineupBtn').hidden = players.length < 2;
     $('players').innerHTML = rows.map((r, i) => `
       <a class="player stagger ${i === 0 && r.points > 0 && !rows.some((x) => x.tiedTop) ? 'leader' : ''}" href="${profileUrl(r.p)}" style="--c:${r.p.color};--i:${i}">
         ${champImg(r.p.main, 'loading')}
@@ -1686,14 +1756,16 @@
     $('ownClear').hidden = !n;
   }
 
+  const ARROW = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>';
   function renderAdmin() {
     renderSoundAdmin();
     renderSeasonNotice();
     renderAdminMatches();
     renderAdminPoints();
     $('adminPlayerCount').textContent = `${state.players.length} oyuncu`;
-    $('adminPlayers').innerHTML = state.players.map((p) => `
-      <div class="ap" data-id="${esc(p.id)}">${avatar(p)}<div><b>${esc(p.name)}</b><small>${esc([p.main, p.riotId].filter(Boolean).join(', '))}</small></div>
+    $('adminPlayers').innerHTML = state.players.map((p, i, all) => `
+      <div class="ap" data-id="${esc(p.id)}"><span class="ap-no">${i + 1}</span>${avatar(p)}<div><b>${esc(p.name)}</b><small>${esc([p.main, p.riotId].filter(Boolean).join(', '))}</small></div>
+        <span class="ap-move"><button type="button" class="btn btn-quiet" data-act="up" aria-label="${esc(p.name)} yukarı" title="Yukarı al" ${i ? '' : 'disabled'}>${ARROW}</button><button type="button" class="btn btn-quiet" data-act="down" aria-label="${esc(p.name)} aşağı" title="Aşağı al" ${i < all.length - 1 ? '' : 'disabled'}>${ARROW}</button></span>
         <button type="button" class="btn btn-quiet" data-act="edit">Düzenle</button><button type="button" class="btn btn-danger" data-act="delete">Sil</button></div>`).join('') || empty('Henüz oyuncu yok.');
     const opts = state.players.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
     ['matchP1', 'matchP2'].forEach((id, i) => {
@@ -1952,6 +2024,7 @@
       ['İstatistikler', 'Ligin rekorları', '#/istatistikler'],
       ['Eski sezonlar', 'Geçmiş şampiyonlar', '#/sezonlar'],
       ['Paylaşım kartı', 'WhatsApp için hazır görsel', '', () => { const m = finished()[0] || featured(); if (m) openCard(m); }],
+      ['Kadro görseli', 'Bütün oyuncular tek karede', '', openLineup],
     ]],
     ['Moderatör ve görünüm', [
       ['Moderatör paneli', 'Skor, fikstür, oyuncular, sesler', '', openAdmin],
@@ -2033,6 +2106,7 @@
     window.addEventListener('scroll', slideTables, { passive: true });
     document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', slideTables));
     $('intro').addEventListener('click', (e) => { if (e.target.closest('a')) $('intro').close(); });
+    document.addEventListener('click', (e) => { if (e.target.closest('[data-lineup]')) openLineup(); });
     document.querySelector('main').addEventListener('click', (e) => {
       const box = e.target.closest('a') ? null : e.target.closest('[data-vs]');
       if (box?.matches('.has-games') && !e.target.closest('.mid')) {
@@ -2234,6 +2308,18 @@
       const p = player(e.target.closest('.ap')?.dataset.id);
       const act = e.target.closest('button')?.dataset.act;
       if (!p || !act) return;
+      if (act === 'up' || act === 'down') {
+        const at = state.players.indexOf(p);
+        const to = at + (act === 'up' ? -1 : 1);
+        if (!state.players[to]) return;
+        state.players.splice(at, 1);
+        state.players.splice(to, 0, p);
+        commit();
+        // Liste yeniden çizildi: peş peşe basılabilsin diye odak aynı oyuncuda kalır.
+        const row = [...$('adminPlayers').children][to];
+        (row.querySelector(`[data-act="${act}"]:not(:disabled)`) || row.querySelector('[data-act]:not(:disabled)')).focus();
+        return;
+      }
       if (act === 'edit') {
         $('editPlayerId').value = p.id;
         $('pName').value = p.name;
@@ -2423,6 +2509,6 @@
     renderSite();
     route();
     bind();
-    autoShow();
+    autoShow(true);
   })();
 })();

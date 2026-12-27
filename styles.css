@@ -434,6 +434,7 @@ button.duel-vs:hover b { transform: scale(1.15); }
 .intro-end h2 { font-size: clamp(3rem, 9vw, 7rem); font-style: italic; font-weight: 800; }
 .intro-end p { margin-block: 12px 14px; font-size: 1.2rem; font-weight: 600; }
 .intro-end .count { justify-content: center; }
+.intro-end .btn { margin-top: 20px; }
 
 /* Şampiyon kutlaması */
 .scene.champion { animation: wipe-r 0.65s var(--out); }
@@ -745,6 +746,12 @@ dialog::backdrop { background: #0b0910c7; }
 .ap > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ap b, .ap small { display: block; }
 .ap small { color: var(--soft); }
+.ap-no { flex: none; width: 1.4em; text-align: center; font: 700 1.3rem/1 var(--display); color: var(--soft); }
+.ap-move { display: flex; gap: 6px; }
+.ap-move .btn { display: grid; place-items: center; width: 42px; padding: 0; }
+.ap-move .btn:last-child svg { transform: rotate(180deg); }
+.ap-move .btn:disabled { opacity: 0.3; cursor: default; }
+.ap-move .icon { width: 20px; height: 20px; }
 .adj { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 110px); gap: 10px; align-items: center; margin-bottom: 8px; }
 .adj .input { text-align: center; padding-inline: 4px; }
 .adj-head { color: var(--soft); font-size: 0.9375rem; text-align: center; }
@@ -780,6 +787,9 @@ dialog::backdrop { background: #0b0910c7; }
 }
 @media (max-width: 620px) {
   .intro-close { right: 16px; bottom: 20px; }
+  .ap:has(.ap-move) { flex-wrap: wrap; }
+  .ap:has(.ap-move) > div { flex-basis: 180px; }
+  .ap:has(.ap-move) .ap-move { margin-right: auto; }
   .vs-close { top: 12px; right: 12px; }
   .vs-duel .duel-content { padding: 64px 16px 22px; }
   .vs-duel .duel-vs { width: 150px; height: 115px; top: 42%; }
