@@ -1250,7 +1250,7 @@
     const first = firstMatch();
     const { title, season } = state.settings;
     return runShow('Oyuncu tanıtımı', cast.length, beat, async ({ scene, wait, mark }) => {
-      const ready = cast.map(preload);
+      const ready = cast.map((p) => preload(p));
       scene(opening(season, title, `${cast.length} oyuncu, tek şampiyon`), 'opening');
       play('enter');
       await wait(2300);
