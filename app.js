@@ -23,6 +23,7 @@
   let saving = null;
   let filter = 'all';
   let profileId = '';
+  let duo = ['', '']; // karşılaştırılan iki oyuncu
   let playerFilter = 'all';
   let adminFilter = 'pending';
 
@@ -366,6 +367,7 @@
     const rivals = rows.filter((r) => r.p.id !== p.id).map((r) => ({ p: r.p, ...(a.rivals.get(r.p.id) || { w: 0, l: 0 }) }))
       .sort((x, y) => (y.w + y.l) - (x.w + x.l) || y.w - x.w);
     const methods = [...a.methods].sort((x, y) => y[1] - x[1]);
+    const other = rivals.find((v) => v.w + v.l)?.p || rivals[0]?.p;
     page.innerHTML = `
       <div class="profile-hero" style="--c:${p.color}">${champImg(p.main, 'splash')}
         <div class="wrap">
@@ -379,6 +381,7 @@
           ${stat('Sıra', `${i + 1}.`)}${stat('Puan', row.points)}${stat('Galibiyet', row.wins)}${stat('Mağlubiyet', row.losses)}
           ${stat('Averaj', `${row.diff > 0 ? '+' : ''}${row.diff}`)}${stat('Kazanma', played > 0 ? `%${Math.round((row.wins / played) * 100)}` : '–')}${stat('Güncel seri', streak)}${stat('En uzun galibiyet serisi', a.best || '–')}
         </dl>
+        ${other ? `<a class="btn btn-quiet profile-cmp" href="${duoUrl(p.id, other.id)}">Başka oyuncuyla karşılaştır</a>` : ''}
         <section><h2>Rozetler</h2>${list.length
           ? `<ul class="badges">${list.map((b) => `<li>${icon(b.ico)}<span><b>${esc(b.name)}</b>${esc(b.why)}</span></li>`).join('')}</ul>`
           : empty('Henüz rozeti yok. Sonuçlar geldikçe kendiliğinden kazanır.')}</section>
@@ -395,6 +398,238 @@
         </div>
         <section><h2>Maçları</h2>${matchList([...a.played].reverse().concat(a.matches.filter((m) => !m.winnerId)), 'Fikstürde maçı yok.')}</section>
       </div>`;
+  }
+
+  /* ---------- Karşılaştırma ---------- */
+  const duoUrl = (a, b) => `#/karsilastir/${esc(encodeURIComponent(a))}/${esc(encodeURIComponent(b))}`;
+  function renderDuo(rows, badges) {
+    const ps = state.players;
+    if (!player(duo[0])) duo[0] = ps.find((p) => p.id !== duo[1])?.id || '';
+    if (!player(duo[1]) || duo[1] === duo[0]) duo[1] = ps.find((p) => p.id !== duo[0])?.id || '';
+    ['duoA', 'duoB'].forEach((id, i) => {
+      // Aynı kişi iki tarafta birden seçilemez.
+      $(id).innerHTML = ps.filter((p) => p.id !== duo[1 - i]).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+      $(id).value = duo[i];
+    });
+    document.querySelector('.duo-pick').hidden = ps.length < 2;
+    if (ps.length < 2) { $('duo').innerHTML = `<div class="wrap">${empty('Karşılaştırmak için en az iki oyuncu lazım.')}</div>`; return; }
+
+    const [x, y] = duo.map((id) => {
+      const i = rows.findIndex((r) => r.p.id === id);
+      const n = rows[i].wins + rows[i].losses;
+      return { ...rows[i], rank: i + 1, a: analyse(id), rate: n > 0 ? Math.round((rows[i].wins / n) * 100) : null };
+    });
+    const sign = (n) => (n > 0 ? `+${n}` : n);
+    const face = x.a.rivals.get(y.p.id) || { w: 0, l: 0 };
+    // [ad, sol, sağ, küçük olan mı iyi, gösterim]
+    const lines = [
+      ['Aralarındaki galibiyet', face.w, face.l],
+      ['Lig sırası', x.rank, y.rank, true, (n) => `${n}.`],
+      ['Puan', x.points, y.points],
+      ['Galibiyet', x.wins, y.wins],
+      ['Mağlubiyet', x.losses, y.losses, true],
+      ['Averaj', x.diff, y.diff, false, sign],
+      ['Kazanma oranı', x.rate, y.rate, false, (n) => (n === null ? '–' : `%${n}`)],
+      ['En uzun galibiyet serisi', x.a.best, y.a.best],
+      ['Rakibe oyun vermeden aldığı maç', x.a.clean, y.a.clean],
+      ['Oynadığı farklı şampiyon', x.a.champs.size, y.a.champs.size],
+      ['Rozet', badges.get(x.p.id).length, badges.get(y.p.id).length],
+    ];
+    const mutual = state.matches.filter((m) => [m.p1Id, m.p2Id].every((id) => duo.includes(id))).sort(byTime).reverse();
+    const side = (r) => `<div><strong>${plink(r.p)}</strong><span>${esc([r.p.main, r.p.riotId].filter(Boolean).join(', '))}</span></div>`;
+    $('duo').innerHTML = `
+      <div class="duel duel-small">
+        <div class="duel-side blue">${champImg(x.p.main, 'centered')}</div><div class="duel-side red">${champImg(y.p.main, 'centered')}</div>
+        <div class="duel-content wrap"><span></span><div class="duel-names">${side(x)}${side(y)}</div></div>
+      </div>
+      <div class="wrap duo-body">
+        <table class="duo-table"><caption class="sr">${esc(x.p.name)} ve ${esc(y.p.name)} karşılaştırması</caption>
+          <tbody>${lines.map(([label, l, rr, low, show = (n) => n]) => {
+            const best = l === rr || l === null || rr === null ? 0 : (l > rr) !== Boolean(low) ? 1 : 2;
+            return `<tr><td class="${best === 1 ? 'best' : ''}">${show(l)}</td><th scope="row">${label}</th><td class="${best === 2 ? 'best' : ''}">${show(rr)}</td></tr>`;
+          }).join('')}</tbody></table>
+        <section><h2>Aralarındaki maçlar</h2>${matchList(mutual, 'Bu ikilinin fikstürde maçı yok.')}</section>
+      </div>`;
+  }
+
+  /* ---------- Lig istatistikleri ---------- */
+  function renderLeague(rows) {
+    const done = state.matches.filter((m) => m.winnerId);
+    const scored = done.filter((m) => m.p1Score !== null && m.p2Score !== null);
+    const games = scored.reduce((n, m) => n + m.p1Score + m.p2Score, 0);
+    $('leagueHint').textContent = `${state.matches.length} maçın ${done.length} tanesi oynandı`;
+    if (!done.length) { $('league').innerHTML = empty('İlk sonuç girilince istatistikler burada dolmaya başlar.'); return; }
+
+    const info = rows.map((r) => ({ p: r.p, r, a: analyse(r.p.id) }));
+    const champs2 = new Map();
+    info.forEach(({ a }) => a.champs.forEach((c, key) => {
+      const t = champs2.get(key) || { name: c.name, n: 0, w: 0 };
+      t.n += c.n; t.w += c.w;
+      champs2.set(key, t);
+    }));
+    const methods = new Map();
+    done.forEach((m) => m.method && methods.set(m.method, (methods.get(m.method) || 0) + 1));
+
+    const record = (label, get, show, min = 1) => {
+      const top = Math.max(...info.map(get));
+      if (top < min) return '';
+      const who = info.filter((x) => get(x) === top);
+      return `<li>${who.length === 1 ? avatar(who[0].p) : ''}<div><small>${label}</small><span class="names">${who.length > 3 ? `${who.length} oyuncu` : who.map((x) => plink(x.p)).join(', ')}</span></div><b>${show(top)}</b></li>`;
+    };
+    const wins = (method) => ({ a }) => a.methods.get(method) || 0;
+    const records = [
+      record('En uzun galibiyet serisi', ({ a }) => a.best, (n) => `${n} maç`, 2),
+      record('En iyi averaj', ({ r }) => r.diff, (n) => `+${n}`),
+      record('Rakibe oyun vermeden en çok kazanan', ({ a }) => a.clean, (n) => `${n} maç`),
+      record('En çok ilk kan', wins('İlk Kan'), (n) => `${n} maç`),
+      record('En çok ilk kule', wins('İlk Kule'), (n) => `${n} maç`),
+      record('En çok 100 minyon', wins('100 Minyon'), (n) => `${n} maç`),
+      record('En çok farklı şampiyon oynayan', ({ a }) => a.champs.size, (n) => `${n} şampiyon`, 2),
+      record('En uzun mağlubiyet serisi', ({ a, p }) => {
+        let run = 0; let worst = 0;
+        a.played.forEach((m) => { run = p.id === m.winnerId ? 0 : run + 1; worst = Math.max(worst, run); });
+        return worst;
+      }, (n) => `${n} maç`, 2),
+    ].join('');
+    const stat = (label, val) => `<div><dt>${label}</dt><dd>${val}</dd></div>`;
+    const top = [...champs2.values()].sort((a, b) => b.n - a.n || b.w - a.w).slice(0, 8);
+    $('league').innerHTML = `
+      <div class="profile league">
+        <dl class="stats">
+          ${stat('Oynanan maç', done.length)}${stat('Oynanan oyun', games)}
+          ${stat('2-0 biten maç', scored.filter((m) => Math.min(m.p1Score, m.p2Score) === 0).length)}
+          ${stat('Son oyuna kalan maç', scored.filter((m) => Math.abs(m.p1Score - m.p2Score) === 1 && Math.min(m.p1Score, m.p2Score) > 0).length)}
+          ${stat('Farklı şampiyon', champs2.size)}
+        </dl>
+        ${records ? `<section><h2>Rekorlar</h2><ul class="records">${records}</ul></section>` : ''}
+        <div class="profile-cols">
+          <section><h2>En çok oynanan şampiyonlar</h2>${top.length
+            ? `<ul class="rivals">${top.map((c) => `<li><span class="avatar" aria-hidden="true">${champImg(c.name, 'icon')}</span><span>${esc(c.name)}</span><small>${c.n} kez, %${Math.round((c.w / c.n) * 100)} kazanma</small></li>`).join('')}</ul>`
+            : empty('Şampiyon bilgisi girilmemiş.')}</section>
+          <section><h2>Maçlar nasıl bitiyor</h2>${methods.size
+            ? `<ul class="rivals plain">${[...methods].sort((a, b) => b[1] - a[1]).map(([k, n]) => `<li><span>${esc(k)}</span><b>${n}</b></li>`).join('')}</ul>`
+            : empty('Kazanma şekli girilen maç yok.')}</section>
+        </div>
+      </div>`;
+  }
+
+  /* ---------- Paylaşım kartı ---------- */
+  async function loadArt(name) {
+    const src = champImg(name, 'centered').match(/src="([^"]+)"/)?.[1];
+    for (let i = 0; src && i < 3; i++) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous'; // yoksa tarayıcı kartı dosyaya çevirmez
+      img.src = `${src}?kart=${i}`;
+      try { await img.decode(); return img; } catch { /* tekrar dene */ }
+    }
+    return null;
+  }
+  async function drawCard(m) {
+    const W = 1080;
+    const H = 1350;
+    const p1 = player(m.p1Id);
+    const p2 = player(m.p2Id);
+    const [a, b] = await Promise.all([
+      loadArt(m.p1Champ || p1.main), loadArt(m.p2Champ || p2.main),
+      ...['italic 800 80px "Barlow Condensed"', '600 30px "Barlow"'].map((f) => document.fonts.load(f, 'İışğ').catch(() => {})),
+    ]);
+    const cv = Object.assign(document.createElement('canvas'), { width: W, height: H });
+    const c = cv.getContext('2d');
+    const big = (n) => `italic 800 ${n}px "Barlow Condensed", "Arial Narrow", sans-serif`;
+    const body = (n) => `600 ${n}px "Barlow", sans-serif`;
+    c.fillStyle = '#0e0c13';
+    c.fillRect(0, 0, W, H);
+    const half = (img, pts, x, color, dark) => {
+      c.save();
+      c.beginPath();
+      pts.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py)));
+      c.clip();
+      c.fillStyle = color;
+      c.fillRect(0, 0, W, H);
+      const w = W * 0.58;
+      if (img) {
+        // Görsel kartın üst üçte ikisini kaplar, altı düz renge karışır.
+        const k = Math.max(w / img.width, (H * 0.68) / img.height);
+        c.drawImage(img, x + (w - img.width * k) / 2, 0, img.width * k, img.height * k);
+      }
+      const g = c.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, '#0e0c13d0'); g.addColorStop(0.25, `${dark}40`); g.addColorStop(0.56, `${dark}c0`); g.addColorStop(0.67, dark); g.addColorStop(1, dark);
+      c.fillStyle = g;
+      c.fillRect(0, 0, W, H);
+      c.restore();
+    };
+    half(a, [[0, 0], [W * 0.575, 0], [W * 0.415, H], [0, H]], 0, '#1c3f91', '#0d2158');
+    half(b, [[W * 0.585, 0], [W, 0], [W, H], [W * 0.425, H]], W * 0.42, '#8f1d2e', '#580c19');
+
+    c.textBaseline = 'alphabetic';
+    c.shadowColor = '#000a';
+    c.shadowBlur = 24;
+    // Uzun isimler sığana kadar küçülür.
+    const text = (t, x, y, size, max, { align = 'center', color = '#f5f2fa', font = big } = {}) => {
+      let n = size;
+      do { c.font = font(n); n -= 4; } while (n > 16 && c.measureText(t).width > max);
+      c.textAlign = align;
+      c.fillStyle = color;
+      c.fillText(t, x, y);
+    };
+    const line = (x, y, w) => {
+      c.beginPath();
+      c.moveTo(x, y + 5);
+      c.bezierCurveTo(x + w * 0.2, y - 6, x + w * 0.5, y - 5, x + w, y + 1);
+      c.strokeStyle = '#ffe04a'; c.lineWidth = 9; c.lineCap = 'round';
+      c.stroke();
+    };
+    const { title, season } = state.settings;
+    text(title, W / 2, 130, 96, 900);
+    line(W / 2 - 230, 160, 460);
+    text([season, `${m.round}. hafta`].filter(Boolean).join(', '), W / 2, 222, 38, 900, { font: body });
+
+    const done = Boolean(m.winnerId);
+    const scored = done && m.p1Score !== null && m.p2Score !== null;
+    text(scored ? `${m.p1Score} - ${m.p2Score}` : 'VS', W / 2, 890, 300, 800);
+    [[p1, m.p1Champ, 60, 'left'], [p2, m.p2Champ, W - 60, 'right']].forEach(([p, champ, x, align]) => {
+      const won = m.winnerId === p.id;
+      text(p.name, x, 1070, 128, 460, { align, color: won || !done ? '#f5f2fa' : '#c9c2d6' });
+      text(champ || p.main, x, 1120, 34, 460, { align, font: body, color: '#d8d2e4' });
+      if (won) {
+        c.font = body(34);
+        const w = c.measureText('Kazandı').width + 40;
+        c.shadowBlur = 0;
+        c.fillStyle = '#ffe04a';
+        c.fillRect(align === 'left' ? x : x - w, 1146, w, 56);
+        c.fillStyle = '#1b1822'; c.textAlign = 'left';
+        c.fillText('Kazandı', (align === 'left' ? x : x - w) + 20, 1186);
+        c.shadowBlur = 24;
+      }
+    });
+    const note = done ? m.method : m.date ? fmt(m, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Tarih yakında';
+    if (note) text(note, W / 2, 945, 38, 700, { font: body, color: '#ffe04a' });
+    if (location.host) text(location.host, W / 2, 1300, 30, 900, { font: body });
+    return new Promise((ok, no) => { cv.toBlob((blob) => (blob ? ok(blob) : no(new Error('Kart çizilemedi'))), 'image/png'); });
+  }
+  let cardUrl = '';
+  async function openCard(m) {
+    const names = `${player(m.p1Id).name} - ${player(m.p2Id).name}`;
+    const dialog = $('cardDialog');
+    $('cardBox').innerHTML = '<p>Kart hazırlanıyor...</p>';
+    $('cardSave').hidden = true;
+    $('cardShare').hidden = true;
+    dialog.showModal();
+    try {
+      const blob = await drawCard(m);
+      if (!dialog.open) return;
+      URL.revokeObjectURL(cardUrl);
+      cardUrl = URL.createObjectURL(blob);
+      $('cardBox').innerHTML = `<img src="${cardUrl}" alt="${esc(names)} paylaşım kartı" />`;
+      const file = new File([blob], `analiz-masasi-${m.round}-hafta-${slug(names) || 'mac'}.png`, { type: 'image/png' });
+      $('cardSave').href = cardUrl;
+      $('cardSave').download = file.name;
+      $('cardSave').hidden = false;
+      if (navigator.canShare?.({ files: [file] })) {
+        $('cardShare').hidden = false;
+        $('cardShare').onclick = () => navigator.share({ files: [file] }).catch((e) => { if (e.name !== 'AbortError') toast('Paylaşılamadı, kartı indirip gönderebilirsin.'); });
+      }
+    } catch { $('cardBox').innerHTML = '<p>Kart hazırlanamadı. Pencereyi kapatıp tekrar dene.</p>'; }
   }
 
   function renderSeasons() {
@@ -720,6 +955,8 @@
     renderSeasons();
     const badges = allBadges(rows);
     if (profileId) renderProfile(rows, badges);
+    renderDuo(rows, badges);
+    renderLeague(rows);
     const next = featured();
     $('homeStandings').innerHTML = tableHtml(rows.slice(0, 6), true);
     $('homeResults').innerHTML = matchList(done.slice(0, 3), 'Henüz maç oynanmadı.');
@@ -792,7 +1029,8 @@
           </div>
         </details>
         <div class="am-foot">
-          ${m.winnerId ? '<span></span>' : `<button type="button" class="btn btn-quiet" data-act="feature" aria-pressed="${state.settings.featuredId === m.id}">${state.settings.featuredId === m.id ? "Banner'da" : "Banner'a koy"}</button>`}
+          <button type="button" class="btn btn-quiet" data-act="card">Paylaşım kartı</button>
+          ${m.winnerId ? '' : `<button type="button" class="btn btn-quiet" data-act="feature" aria-pressed="${state.settings.featuredId === m.id}">${state.settings.featuredId === m.id ? "Banner'da" : "Banner'a koy"}</button>`}
           <button type="button" class="btn btn-danger" data-act="delete">Maçı sil</button>
         </div>
       </div>`;
@@ -913,7 +1151,7 @@
   /* ---------- Sayfa geçişi ---------- */
   let enterTimer;
   function route() {
-    const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'ana').split('/');
+    const [name, arg, arg2] = (location.hash.replace(/^#\/?/, '') || 'ana').split('/');
     const page = $(`page-${name}`) || $('page-ana');
     profileId = '';
     if (name === 'oyuncu') {
@@ -926,12 +1164,18 @@
     page.classList.add('enter');
     clearTimeout(enterTimer);
     enterTimer = setTimeout(() => page.classList.remove('enter'), 1800);
+    if (name === 'karsilastir') {
+      if (arg) try { duo = [decodeURIComponent(arg), decodeURIComponent(arg2 || '')]; } catch { /* bozuk adres: ilk iki oyuncu */ }
+      const rows = table();
+      renderDuo(rows, allBadges(rows));
+    }
     let label = '';
     document.querySelectorAll('.nav a').forEach((a) => {
-      const on = `page-${a.dataset.route}` === page.id || (name === 'oyuncu' && a.dataset.route === 'oyuncular');
+      const on = `page-${a.dataset.route}` === page.id || (['oyuncu', 'karsilastir'].includes(name) && a.dataset.route === 'oyuncular');
       if (on) { a.setAttribute('aria-current', 'page'); label = a.textContent; a.parentElement.scrollLeft = a.offsetLeft - a.parentElement.offsetLeft - 60; } else a.removeAttribute('aria-current');
     });
     if (name === 'oyuncu') label = player(profileId)?.name || 'Oyuncu bulunamadı';
+    if (name === 'karsilastir') label = 'Karşılaştır';
     document.title = page.id === 'page-ana' ? `${state.settings.title} | LoL 1v1` : `${label} | ${state.settings.title}`;
     window.scrollTo(0, 0);
   }
@@ -1006,6 +1250,13 @@
       document.querySelector('.admin-body').scrollTop = 0;
     });
 
+    ['duoA', 'duoB'].forEach((id, i) => $(id).addEventListener('change', (e) => {
+      duo[i] = e.target.value;
+      history.replaceState(null, '', `#/karsilastir/${duo.map(encodeURIComponent).join('/')}`);
+      const rows = table();
+      renderDuo(rows, allBadges(rows));
+    }));
+
     /* Maçlar */
     $('adminFilter').addEventListener('click', (e) => {
       const b = e.target.closest('button');
@@ -1038,6 +1289,8 @@
         const byScore = m.p1Score > m.p2Score ? m.p1Id : m.p2Id;
         if (undo || m.p1Score === m.p2Score || byScore !== m.winnerId) { m.p1Score = null; m.p2Score = null; }
         commit(undo ? 'Sonuç geri alındı.' : `${player(m.winnerId).name} kazandı olarak kaydedildi.`);
+      } else if (b.dataset.act === 'card') {
+        openCard(m);
       } else if (b.dataset.act === 'feature') {
         const on = state.settings.featuredId === m.id;
         state.settings.featuredId = on ? '' : m.id;

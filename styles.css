@@ -212,6 +212,39 @@ input.input, select.input { height: 42px; }
 .rivals .bar + b { margin-left: 0; min-width: 48px; text-align: right; }
 .bar i { display: block; height: 100%; background: #2c9c66; }
 
+/* Karşılaştırma ve lig istatistikleri */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.head-side { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; }
+.profile-cmp { justify-self: start; margin-top: -18px; }
+.duo-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px 32px; padding-block: 40px 26px; }
+.duo-head h1 { font-size: clamp(2.8rem, 7vw, 4.6rem); font-style: italic; font-weight: 800; }
+.duo-pick { display: flex; align-items: center; gap: 12px; }
+.duo-pick .input { width: 200px; min-width: 0; }
+.duel-small { height: clamp(300px, 46vh, 430px); }
+.duel-small .duel-names strong { font-size: clamp(2.3rem, 7vw, 5.4rem); }
+.duo-body { display: grid; gap: 48px; padding-block: 34px 80px; }
+.duo-body h2 { font-size: 1.9rem; margin-bottom: 16px; }
+.duo-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.duo-table tr { border-bottom: 1px solid var(--line); }
+.duo-table th { padding: 12px 8px; font-weight: 500; color: var(--soft); }
+.duo-table td { width: 27%; padding: 8px 0; text-align: left; font: 700 2rem/1 var(--display); color: var(--soft); }
+.duo-table td:last-child { text-align: right; }
+.duo-table .best { color: var(--ink); }
+.league { padding-block: 0; }
+.records { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 8px; }
+.records li { display: flex; align-items: center; gap: 14px; min-height: 76px; padding: 12px 18px 12px 14px; background: var(--panel); border-radius: 6px; }
+.records div { min-width: 0; }
+.records small { display: block; color: var(--soft); font-size: 0.9375rem; }
+.records .names { font: 700 1.4rem/1.15 var(--display); overflow-wrap: anywhere; }
+.records b { margin-left: auto; white-space: nowrap; font: 700 1.6rem/1 var(--display); color: var(--ink); }
+
+/* Paylaşım kartı */
+.card-dialog { width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 22px; border-radius: 10px; }
+.card-dialog[open] { display: grid; gap: 16px; animation: rise 0.35s var(--out); }
+.card-dialog h2 { font-size: 1.8rem; }
+.card-box { display: grid; place-items: center; min-height: 260px; color: var(--soft); }
+.card-box img { display: block; max-width: 100%; max-height: calc(100dvh - 210px); border-radius: 6px; }
+
 /* Sezonlar */
 .season { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); background: var(--panel); border-radius: 8px; overflow: hidden; margin-bottom: 28px; }
 .season-champ { position: relative; min-height: 340px; display: flex; align-items: flex-end; background: var(--c); overflow: hidden; }
@@ -269,7 +302,7 @@ input.input, select.input { height: 42px; }
 .segmented { display: flex; border: 1px solid #5a5370; border-radius: 6px; overflow: hidden; }
 .segmented button { border: 0; background: none; padding: 8px 14px; min-height: 40px; font-weight: 600; color: var(--soft); cursor: pointer; }
 .segmented button:hover { color: var(--text); }
-.segmented [aria-pressed='true'] { background: var(--text); color: var(--bg); }
+.segmented [aria-pressed='true'], .segmented [aria-pressed='true']:hover { background: var(--text); color: var(--bg); }
 .segmented button:focus-visible { outline-offset: -3px; }
 
 .input { width: 100%; min-height: 42px; padding: 8px 11px; background: var(--bg); border: 1px solid #5a5370; border-radius: 6px; }
@@ -445,7 +478,7 @@ dialog::backdrop { background: #0b0910c7; }
 .shift .shift-scope { width: auto; text-align: left; padding-inline: 10px; }
 .am-all { padding: 14px 18px; border: 1px solid var(--line); border-radius: 8px; }
 .am-week:first-child { margin-top: 4px; }
-.am { background: var(--panel); border-radius: 8px; padding: 16px 18px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px 28px; align-items: end; }
+.am { background: var(--panel); border-radius: 8px; padding: 16px 18px; display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 12px 28px; align-items: end; }
 .am-status { grid-column: 1 / -1; font-weight: 600; color: var(--soft); }
 .am-status.done { color: #6fd6a0; }
 .am-when { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 10px; }
@@ -456,7 +489,7 @@ dialog::backdrop { background: #0b0910c7; }
 .pick { min-height: 42px; padding: 6px 10px; border: 1px solid #5a5370; border-radius: 6px; background: none; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
 .pick:hover { border-color: var(--text); }
 .pick[aria-pressed='true'] { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
-.am-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.am-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .am details[open] + .am-foot { grid-column: 1 / -1; }
 .am-foot .btn { min-height: 38px; }
 .am-foot [aria-pressed='true'] { background: var(--ink); border-color: var(--ink); color: #1b1822; }
@@ -500,6 +533,11 @@ dialog::backdrop { background: #0b0910c7; }
 @media (max-width: 620px) {
   .intro-close { right: 16px; bottom: 20px; }
   .crown { inset: auto 16px 110px; }
+  .duel-small { height: 340px; }
+  .records { grid-template-columns: minmax(0, 1fr); }
+  .duo-pick { width: 100%; }
+  .duo-pick .input { flex: 1; }
+  .duo-table td { width: 24%; font-size: 1.7rem; }
   .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
   .stats dd { font-size: 2.1rem; }
   .profile { gap: 40px; }

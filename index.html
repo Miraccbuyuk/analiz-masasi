@@ -37,6 +37,7 @@
         <a href="#/fikstur" data-route="fikstur">Fikstür</a>
         <a href="#/puan-durumu" data-route="puan-durumu">Puan Durumu</a>
         <a href="#/oyuncular" data-route="oyuncular">Oyuncular</a>
+        <a href="#/istatistikler" data-route="istatistikler">İstatistikler</a>
         <a href="#/sezonlar" data-route="sezonlar" id="navSeasons" hidden>Sezonlar</a>
       </nav>
       <button id="openAdminBtn" class="btn btn-quiet" type="button">Moderatör</button>
@@ -90,11 +91,24 @@
     </section>
 
     <section class="page wrap" id="page-oyuncular" hidden>
-      <div class="page-head"><h1>Oyuncular</h1><p id="playersHint"></p></div>
+      <div class="page-head"><h1>Oyuncular</h1><div class="head-side"><p id="playersHint"></p><a href="#/karsilastir" class="btn btn-quiet">İki oyuncuyu karşılaştır</a></div></div>
       <div id="players" class="players"></div>
     </section>
 
     <section class="page" id="page-oyuncu" hidden></section>
+
+    <section class="page" id="page-karsilastir" hidden>
+      <div class="wrap duo-head">
+        <h1>Karşılaştır</h1>
+        <div class="duo-pick"><select id="duoA" class="input" aria-label="Birinci oyuncu"></select><span>ile</span><select id="duoB" class="input" aria-label="İkinci oyuncu"></select></div>
+      </div>
+      <div id="duo"></div>
+    </section>
+
+    <section class="page wrap" id="page-istatistikler" hidden>
+      <div class="page-head"><h1>Lig istatistikleri</h1><p id="leagueHint"></p></div>
+      <div id="league"></div>
+    </section>
 
     <section class="page wrap" id="page-sezonlar" hidden>
       <div class="page-head"><h1>Sezonlar</h1><p>Masanın şampiyonları</p></div>
@@ -114,6 +128,17 @@
     <div id="introStage"></div>
     <div id="introBars" class="intro-bars" aria-hidden="true"></div>
     <button type="button" id="introClose" class="btn btn-main intro-close">Geç</button>
+  </dialog>
+
+  <!-- Paylaşım kartı -->
+  <dialog id="cardDialog" class="card-dialog" aria-labelledby="cardTitle">
+    <h2 id="cardTitle">Paylaşım kartı</h2>
+    <div id="cardBox" class="card-box"></div>
+    <div class="actions">
+      <button type="button" class="btn btn-quiet" data-close>Kapat</button>
+      <a id="cardSave" class="btn btn-quiet" hidden>İndir</a>
+      <button type="button" id="cardShare" class="btn btn-main" hidden>Paylaş</button>
+    </div>
   </dialog>
 
   <!-- Moderatör girişi -->
