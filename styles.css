@@ -570,6 +570,8 @@ body.themed { background: var(--t-bg); }
 .enter .player.leader { animation: rise 0.55s var(--out) backwards, leader 1.6s 0.55s ease-in-out infinite alternate; }
 @keyframes leader { from { box-shadow: 0 0 0 3px #ffb02e, 0 0 10px 0 #ff8a1f73; } }
 
+.loading { display: grid; place-items: center; min-height: 60vh; font: 700 2.4rem/1 var(--hand); color: var(--ink); animation: ink-in 0.4s 0.3s backwards; }
+
 /* Biten karşılaşma aşağı açılır */
 .match-games { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 0.35s 0.1s var(--out), visibility 0s 0.45s; }
 .match-games > div { overflow: hidden; }

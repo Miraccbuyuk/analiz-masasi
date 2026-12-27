@@ -173,11 +173,13 @@
 
   /* ---------- Veritabanı ---------- */
   async function api(path, { token, ...opts } = {}) {
-    const res = await fetch(SUPABASE_URL + path, {
+    // Okumada anahtar adrese yazılır: özel başlık olmayınca tarayıcı ek izin isteği göndermez, site hızlı açılır.
+    const read = !opts.method;
+    const res = await fetch(SUPABASE_URL + path + (read ? `&apikey=${SUPABASE_KEY}` : ''), {
       cache: 'no-store',
       signal: AbortSignal.timeout(12000),
       ...opts,
-      headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }), ...opts.headers },
+      headers: read ? {} : { apikey: SUPABASE_KEY, 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }), ...opts.headers },
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw Object.assign(new Error('Supabase hatası'), { status: res.status, code: body?.error_code || body?.code });
@@ -2313,6 +2315,7 @@
       offline = true;
       state = normalize({ players: [] });
     }
+    $('loading').remove();
     renderSite();
     route();
     bind();
