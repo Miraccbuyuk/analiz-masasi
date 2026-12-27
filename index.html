@@ -5,6 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ANALİZ MASASI | LoL 1v1</title>
   <meta name="description" content="Arkadaşlar arası League of Legends 1v1 turnuvası: fikstür, sonuçlar ve puan durumu." />
+  <!-- WhatsApp, Discord vb. link önizlemesi. Site adresi değişirse buradaki adresler de değişmeli. -->
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="tr_TR" />
+  <meta property="og:site_name" content="ANALİZ MASASI" />
+  <meta property="og:title" content="ANALİZ MASASI | LoL 1v1 ligi" />
+  <meta property="og:description" content="Haftanın maçı, fikstür, puan durumu ve oyuncu analizleri. Masa kuruldu." />
+  <meta property="og:url" content="https://analiz-masasii.vercel.app/" />
+  <meta property="og:image" content="https://analiz-masasii.vercel.app/og.jpg" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="ANALİZ MASASI, LoL 1v1 ligi" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="theme-color" content="#15131c" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2315131c'/%3E%3Cpath d='M6 17c0-7 6-11 12-10s9 7 7 12-9 7-14 5-6-5-4-9' fill='none' stroke='%23ffe04a' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -24,6 +37,7 @@
         <a href="#/fikstur" data-route="fikstur">Fikstür</a>
         <a href="#/puan-durumu" data-route="puan-durumu">Puan Durumu</a>
         <a href="#/oyuncular" data-route="oyuncular">Oyuncular</a>
+        <a href="#/sezonlar" data-route="sezonlar" id="navSeasons" hidden>Sezonlar</a>
       </nav>
       <button id="openAdminBtn" class="btn btn-quiet" type="button">Moderatör</button>
     </div>
@@ -33,6 +47,7 @@
     <section class="page" id="page-ana" hidden>
       <div id="banner"></div>
       <div id="ticker"></div>
+      <section id="event" class="event" aria-labelledby="eventLabel" hidden></section>
       <div class="wrap home-grid">
         <div>
           <div class="sub-head"><h2>Puan durumu</h2><a href="#/puan-durumu">Tamamı</a></div>
@@ -78,6 +93,13 @@
       <div class="page-head"><h1>Oyuncular</h1><p id="playersHint"></p></div>
       <div id="players" class="players"></div>
     </section>
+
+    <section class="page" id="page-oyuncu" hidden></section>
+
+    <section class="page wrap" id="page-sezonlar" hidden>
+      <div class="page-head"><h1>Sezonlar</h1><p>Masanın şampiyonları</p></div>
+      <div id="seasons"></div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -88,7 +110,7 @@
   </footer>
 
   <!-- Lig başlayana kadar oynayan tanıtım -->
-  <dialog id="intro" class="intro" aria-label="Oyuncu tanıtımı">
+  <dialog id="intro" class="intro" aria-label="Tanıtım">
     <div id="introStage"></div>
     <div id="introBars" class="intro-bars" aria-hidden="true"></div>
     <button type="button" id="introClose" class="btn btn-main intro-close">Geç</button>
@@ -118,6 +140,7 @@
           <button type="button" data-tab="fixture" aria-pressed="false"><b>Maç ekle</b><small>Tek tek ya da otomatik</small></button>
           <button type="button" data-tab="players" aria-pressed="false"><b>Oyuncular</b><small>Ekle, düzenle, sil</small></button>
           <button type="button" data-tab="points" aria-pressed="false"><b>Puan durumu</b><small>Tabloyu elle düzelt</small></button>
+          <button type="button" data-tab="event" aria-pressed="false"><b>Haftanın olayı</b><small>Ana sayfadaki haber</small></button>
           <button type="button" data-tab="settings" aria-pressed="false"><b>Ayarlar</b><small>Turnuva adı, kurallar, yedek</small></button>
         </div>
       </div>
@@ -191,6 +214,23 @@
           </form>
         </div>
 
+        <div class="tab" id="tab-event" hidden>
+          <form id="eventForm" class="admin-block">
+            <div class="admin-sub"><h3>Haftanın olayı</h3><span id="eventState"></span></div>
+            <p class="note">Ana sayfada kayan bandın altında görünür. Her hafta üstüne yenisini yazabilirsin.</p>
+            <label class="field"><span>Başlık</span><input type="text" id="evTitle" class="input" maxlength="80" placeholder="Örn: Ahmet 12 saniyede ilk kanı verdi" required /></label>
+            <label class="field"><span>Ne oldu?</span><textarea id="evText" class="input" rows="5" maxlength="600"></textarea></label>
+            <div class="grid-2">
+              <label class="field"><span>Olayın kahramanı (görseli belirler)</span><select id="evPlayer" class="input"></select></label>
+              <label class="field"><span>Klip linki (isteğe bağlı)</span><input type="url" id="evLink" class="input" maxlength="300" placeholder="https://" /></label>
+            </div>
+            <div class="actions">
+              <button type="button" id="eventClearBtn" class="btn btn-danger">Siteden kaldır</button>
+              <button type="submit" class="btn btn-main">Yayınla</button>
+            </div>
+          </form>
+        </div>
+
         <div class="tab" id="tab-settings" hidden>
           <form id="settingsForm" class="admin-block">
             <h3>Turnuva bilgileri</h3>
@@ -199,6 +239,13 @@
             <label class="field"><span>Slogan</span><input type="text" id="cfgSubtitle" class="input" maxlength="100" /></label>
             <label class="field"><span>Kurallar</span><textarea id="cfgRules" class="input" rows="3" maxlength="300"></textarea></label>
             <button type="submit" class="btn btn-main">Ayarları kaydet</button>
+          </form>
+          <form id="archiveForm" class="admin-block">
+            <h3>Sezonu bitir</h3>
+            <p class="note">Şampiyon, puan durumu ve bütün sonuçlar "Sezonlar" sayfasına taşınır. Oyuncular kalır, fikstür ve puanlar yeni sezon için boşalır.</p>
+            <label class="field"><span>Yeni sezonun adı</span><input type="text" id="nextSeason" class="input" maxlength="40" required /></label>
+            <button type="submit" class="btn btn-main">Sezonu bitir ve arşivle</button>
+            <div id="adminSeasons" class="admin-list"></div>
           </form>
           <div class="admin-block">
             <h3>Yedek ve sıfırlama</h3>

@@ -22,6 +22,7 @@
   let dirty = false;
   let saving = null;
   let filter = 'all';
+  let profileId = '';
   let playerFilter = 'all';
   let adminFilter = 'pending';
 
@@ -39,8 +40,17 @@
     const src = kind === 'icon' ? `${DD}${window.CHAMPION_VERSION}/img/champion/${id}.png` : `${DD}img/champion/${kind}/${id}_0.jpg`;
     return `<img src="${src}" alt="" ${kind === 'splash' || kind === 'centered' ? '' : 'loading="lazy"'} />`;
   }
-  // Görsel yüklenemezse alttaki renk ve baş harfler görünsün.
-  document.addEventListener('error', (e) => e.target.tagName === 'IMG' && e.target.remove(), true);
+  // Bağlantı koparsa görsel iki kez daha denenir; yine gelmezse alttaki renk ve baş harfler görünür.
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img.tagName !== 'IMG') return;
+    const n = Number(img.dataset.retry || 0) + 1;
+    if (n > 2) { img.remove(); return; }
+    img.dataset.retry = n;
+    img.style.visibility = 'hidden';
+    setTimeout(() => { img.src = `${img.src.split('?')[0]}?r=${n}`; }, n * 800);
+  }, true);
+  document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG') e.target.style.visibility = ''; }, true);
 
   function avatar(p, champ) {
     const initials = p.name.trim().slice(0, 2).toLocaleUpperCase('tr');
@@ -79,6 +89,12 @@
       winPoints: num(s.winPoints, 3),
       lossPoints: num(s.lossPoints, 0),
       featuredId: String(s.featuredId || ''),
+      event: {
+        title: String(s.event?.title || ''),
+        text: String(s.event?.text || ''),
+        playerId: String(s.event?.playerId || ''),
+        link: /^https?:\/\//i.test(s.event?.link) ? String(s.event.link) : '',
+      },
     };
     const players = raw.players.filter(Boolean).map((p, i) => ({
       id: String(p.id || uid('p')),
@@ -108,7 +124,16 @@
         p2Champ: String(m.p2Champ || ''),
         date: m.date && !Number.isNaN(new Date(m.date).getTime()) ? String(m.date) : '',
       }));
-    return { updatedAt: num(raw.updatedAt), settings, players, matches };
+    const text = (x) => String(x ?? '');
+    const archive = (Array.isArray(raw.archive) ? raw.archive : []).filter((a) => Array.isArray(a?.table) && a.table.length).map((a) => ({
+      id: text(a.id || uid('s')),
+      season: text(a.season || 'Eski sezon'),
+      endedAt: num(a.endedAt),
+      championId: text(a.championId),
+      table: a.table.map((t) => ({ name: text(t.name), main: text(t.main), color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : COLORS[0], points: num(t.points), wins: num(t.wins), losses: num(t.losses) })),
+      matches: (Array.isArray(a.matches) ? a.matches : []).map((m) => ({ round: num(m.round, 1), a: text(m.a), b: text(m.b), s1: score(m.s1), s2: score(m.s2), win: m.win === 2 ? 2 : 1, method: text(m.method) })),
+    }));
+    return { updatedAt: num(raw.updatedAt), settings, players, matches, archive };
   }
 
   const store = {
@@ -210,24 +235,183 @@
   const finished = () => state.matches.filter((m) => m.winnerId).sort(byTime).reverse();
 
   function table() {
-    const rows = new Map(state.players.map((p) => [p.id, { p, mw: 0, ml: 0, form: [] }]));
-    [...state.matches].sort(byTime).forEach((m) => {
-      if (!m.winnerId) return;
+    const rows = new Map(state.players.map((p) => [p.id, { p, mw: 0, ml: 0, diff: 0, mini: 0, form: [] }]));
+    const done = state.matches.filter((m) => m.winnerId).sort(byTime);
+    const loserOf = (m) => (m.winnerId === m.p1Id ? m.p2Id : m.p1Id);
+    done.forEach((m) => {
       const w = rows.get(m.winnerId);
-      const l = rows.get(m.winnerId === m.p1Id ? m.p2Id : m.p1Id);
-      w.mw += 1; w.form.push('G');
-      l.ml += 1; l.form.push('M');
+      const l = rows.get(loserOf(m));
+      const gap = m.p1Score !== null && m.p2Score !== null ? Math.abs(m.p1Score - m.p2Score) : 0;
+      w.mw += 1; w.diff += gap; w.form.push('G');
+      l.ml += 1; l.diff -= gap; l.form.push('M');
     });
     const { winPoints, lossPoints } = state.settings;
-    return [...rows.values()]
-      .map((r) => ({
-        ...r,
-        wins: r.mw + r.p.bonusWins,
-        losses: r.ml + r.p.bonusLosses,
-        matchPoints: r.mw * winPoints + r.ml * lossPoints,
-        points: r.mw * winPoints + r.ml * lossPoints + r.p.bonusPoints,
-      }))
-      .sort((a, b) => b.points - a.points || b.wins - a.wins || a.losses - b.losses || a.p.name.localeCompare(b.p.name, 'tr'));
+    const list = [...rows.values()].map((r) => ({
+      ...r,
+      wins: r.mw + r.p.bonusWins,
+      losses: r.ml + r.p.bonusLosses,
+      matchPoints: r.mw * winPoints + r.ml * lossPoints,
+      points: r.mw * winPoints + r.ml * lossPoints + r.p.bonusPoints,
+    }));
+    // Puan eşitse skor averajı (2-0 = +2, 2-1 = +1), o da eşitse aralarındaki maçlar belirler.
+    const level = (a, b) => a.points === b.points && a.diff === b.diff;
+    list.forEach((r) => {
+      const group = new Set(list.filter((x) => level(x, r)).map((x) => x.p.id));
+      r.mini = done.filter((m) => m.winnerId === r.p.id && group.has(loserOf(m))).length;
+    });
+    const rank = (a, b) => b.points - a.points || b.diff - a.diff || b.mini - a.mini;
+    list.sort((a, b) => rank(a, b) || a.p.name.localeCompare(b.p.name, 'tr'));
+    list.forEach((r) => { r.tiedTop = r !== list[0] && rank(list[0], r) === 0; });
+    return list;
+  }
+
+  // Bütün maçlar bittiyse lig birincisi şampiyondur. Zirvede tam eşitlik varsa henüz şampiyon yok.
+  function seasonEnd(rows = table()) {
+    if (!state.matches.length || state.matches.some((m) => !m.winnerId)) return null;
+    const tied = rows.filter((r) => r.tiedTop);
+    return { rows, tied: tied.length ? [rows[0], ...tied] : null, champion: tied.length ? null : rows[0] };
+  }
+
+  /* ---------- Oyuncu analizi ---------- */
+  function analyse(id) {
+    const matches = state.matches.filter((m) => m.p1Id === id || m.p2Id === id).sort(byTime);
+    const me = player(id);
+    const a = { matches, played: [], streak: 0, best: 0, champs: new Map(), methods: new Map(), rivals: new Map(), clean: 0, picked: new Set() };
+    matches.forEach((m) => {
+      const first = m.p1Id === id;
+      const rival = first ? m.p2Id : m.p1Id;
+      const vs = a.rivals.get(rival) || { w: 0, l: 0 };
+      a.rivals.set(rival, vs);
+      if (!m.winnerId) return;
+      a.played.push(m);
+      const won = m.winnerId === id;
+      vs[won ? 'w' : 'l'] += 1;
+      // Artı: galibiyet serisi, eksi: mağlubiyet serisi.
+      a.streak = won ? Math.max(a.streak, 0) + 1 : Math.min(a.streak, 0) - 1;
+      a.best = Math.max(a.best, a.streak);
+      const typed = first ? m.p1Champ : m.p2Champ;
+      if (typed) a.picked.add(slug(typed));
+      const champ = typed || me.main;
+      if (champ) {
+        const key = champs.get(slug(champ)) || champ;
+        const c = a.champs.get(key) || { name: champ, n: 0, w: 0 };
+        c.n += 1; c.w += won ? 1 : 0;
+        a.champs.set(key, c);
+      }
+      if (won && m.method) a.methods.set(m.method, (a.methods.get(m.method) || 0) + 1);
+      const [mine, theirs] = first ? [m.p1Score, m.p2Score] : [m.p2Score, m.p1Score];
+      if (won && mine >= 2 && theirs === 0) a.clean += 1;
+    });
+    return a;
+  }
+
+  const ICONS = {
+    cup: 'M7 4h10v5a5 5 0 0 1-10 0zM7 6H4c0 3 1 5 4 5M17 6h3c0 3-1 5-4 5M12 14v4M8 20h8',
+    fire: 'M12 3c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 1-3-1-5 1-9z',
+    shield: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4',
+    drop: 'M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z',
+    tower: 'M7 21l1-11h8l1 11zM6 10V4h3v2h2V4h2v2h2V4h3v6z',
+    coin: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v8M9.5 10h4a1.5 1.5 0 0 1 0 3h-3',
+    broom: 'M19 4l-8 8M8 11l5 5c-1 3-4 5-9 5 1-4 1-7 4-10z',
+    target: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 1v5M12 18v5M1 12h5M18 12h5',
+    masks: 'M4 5h10v7a5 5 0 0 1-10 0zM14 9h6v6a4 4 0 0 1-7 3M7 9h1M10 9h1',
+    rain: 'M7 14a4 4 0 0 1 0-8 5 5 0 0 1 9-1 4.5 4.5 0 0 1 1 9M8 17l-1 3M12 17l-1 3M16 17l-1 3',
+  };
+  const icon = (k) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[k]}" /></svg>`;
+
+  // Rozetler elle verilmez, maç sonuçlarından hesaplanır.
+  function allBadges(rows) {
+    const info = new Map(rows.map((r) => [r.p.id, analyse(r.p.id)]));
+    const end = seasonEnd(rows);
+    const most = (method) => Math.max(2, ...[...info.values()].map((a) => a.methods.get(method) || 0));
+    const top = { kan: most('İlk Kan'), kule: most('İlk Kule'), cs: most('100 Minyon') };
+    const leader = rows[0]?.points > 0 && !rows.some((r) => r.tiedTop) ? rows[0].p.id : '';
+    return new Map(rows.map(({ p }) => {
+      const a = info.get(p.id);
+      const out = [];
+      const add = (ok, ico, name, why) => ok && out.push({ ico, name, why });
+      state.archive.forEach((s) => add(s.championId === p.id, 'cup', `${s.season} şampiyonu`, `${s.season} sonunda kupayı kaldırdı`));
+      add(end?.champion?.p.id === p.id, 'cup', 'Şampiyon', 'Ligi birinci bitirdi');
+      add(a.streak >= 3, 'fire', 'Alev aldı', `${a.streak} maçtır kazanıyor`);
+      add(a.played.length >= 3 && a.played.every((m) => m.winnerId === p.id), 'shield', 'Yenilmez', `${a.played.length} maçta hiç kaybetmedi`);
+      add(a.methods.get('İlk Kan') === top.kan, 'drop', 'İlk kan canavarı', `${top.kan} maçı ilk kanla aldı`);
+      add(a.methods.get('İlk Kule') === top.kule, 'tower', 'Kule yıkıcı', `${top.kule} maçı ilk kuleyle aldı`);
+      add(a.methods.get('100 Minyon') === top.cs, 'coin', 'Minyon çiftçisi', `${top.cs} maçı 100 minyonla aldı`);
+      add(a.clean > 0, 'broom', 'Süpürge', `${a.clean} maçta rakibine hiç oyun vermedi`);
+      add(leader && leader !== p.id && a.rivals.get(leader)?.w > 0, 'target', 'Dev avcısı', `Lider ${player(leader)?.name} karşısında kazandı`);
+      add(a.picked.size >= 3, 'masks', 'Bukalemun', `${a.picked.size} farklı şampiyonla oynadı`);
+      add(a.streak <= -3, 'rain', 'Zor günler', `${-a.streak} maçtır kazanamıyor`);
+      return [p.id, out];
+    }));
+  }
+  const badgeHtml = (b) => `<span class="badge" title="${esc(b.why)}">${icon(b.ico)}${esc(b.name)}</span>`;
+  const profileUrl = (p) => `#/oyuncu/${esc(encodeURIComponent(p.id))}`;
+  const plink = (p) => `<a class="plink" href="${profileUrl(p)}">${esc(p.name)}</a>`;
+
+  function renderProfile(rows, badges) {
+    const page = $('page-oyuncu');
+    const i = rows.findIndex((r) => r.p.id === profileId);
+    if (i < 0) {
+      page.innerHTML = `<div class="wrap profile-missing">${empty('Bu oyuncu artık ligde değil. <a href="#/oyuncular">Oyunculara dön</a>')}</div>`;
+      return;
+    }
+    const row = rows[i];
+    const p = row.p;
+    const a = analyse(p.id);
+    const played = row.wins + row.losses;
+    const streak = a.streak > 0 ? `${a.streak} galibiyet` : a.streak < 0 ? `${-a.streak} mağlubiyet` : 'Yok';
+    const stat = (label, val) => `<div><dt>${label}</dt><dd>${val}</dd></div>`;
+    const list = badges.get(p.id);
+    const champList = [...a.champs.values()].sort((x, y) => y.n - x.n || y.w - x.w);
+    const rivals = rows.filter((r) => r.p.id !== p.id).map((r) => ({ p: r.p, ...(a.rivals.get(r.p.id) || { w: 0, l: 0 }) }))
+      .sort((x, y) => (y.w + y.l) - (x.w + x.l) || y.w - x.w);
+    const methods = [...a.methods].sort((x, y) => y[1] - x[1]);
+    page.innerHTML = `
+      <div class="profile-hero" style="--c:${p.color}">${champImg(p.main, 'splash')}
+        <div class="wrap">
+          ${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}
+          <h1>${esc(p.name)}</h1>
+          <p>${esc([p.main, p.riotId].filter(Boolean).join(', '))}</p>
+        </div>
+      </div>
+      <div class="wrap profile">
+        <dl class="stats">
+          ${stat('Sıra', `${i + 1}.`)}${stat('Puan', row.points)}${stat('Galibiyet', row.wins)}${stat('Mağlubiyet', row.losses)}
+          ${stat('Averaj', `${row.diff > 0 ? '+' : ''}${row.diff}`)}${stat('Kazanma', played > 0 ? `%${Math.round((row.wins / played) * 100)}` : '–')}${stat('Güncel seri', streak)}${stat('En uzun galibiyet serisi', a.best || '–')}
+        </dl>
+        <section><h2>Rozetler</h2>${list.length
+          ? `<ul class="badges">${list.map((b) => `<li>${icon(b.ico)}<span><b>${esc(b.name)}</b>${esc(b.why)}</span></li>`).join('')}</ul>`
+          : empty('Henüz rozeti yok. Sonuçlar geldikçe kendiliğinden kazanır.')}</section>
+        <div class="profile-cols">
+          <section><h2>Rakiplerine karşı</h2>
+            <ul class="rivals">${rivals.map((v) => {
+              const n = v.w + v.l;
+              return `<li>${avatar(v.p)}${plink(v.p)}${n ? `<span class="bar" aria-hidden="true"><i style="width:${(v.w / n) * 100}%"></i></span><b aria-label="${v.w} galibiyet, ${v.l} mağlubiyet">${v.w} - ${v.l}</b>` : '<small>Oynamadılar</small>'}</li>`;
+            }).join('')}</ul></section>
+          <section><h2>Şampiyonları</h2>${champList.length
+            ? `<ul class="rivals">${champList.slice(0, 6).map((c) => `<li><span class="avatar" aria-hidden="true">${champImg(c.name, 'icon')}</span><span>${esc(c.name)}</span><small>${c.n} maç, ${c.w} galibiyet</small></li>`).join('')}</ul>`
+            : empty('Henüz maç oynamadı.')}
+            ${methods.length ? `<h2 class="gap">Nasıl kazanıyor</h2><ul class="rivals plain">${methods.map(([k, n]) => `<li><span>${esc(k)}</span><b>${n}</b></li>`).join('')}</ul>` : ''}</section>
+        </div>
+        <section><h2>Maçları</h2>${matchList([...a.played].reverse().concat(a.matches.filter((m) => !m.winnerId)), 'Fikstürde maçı yok.')}</section>
+      </div>`;
+  }
+
+  function renderSeasons() {
+    $('navSeasons').hidden = !state.archive.length;
+    $('seasons').innerHTML = [...state.archive].reverse().map((a) => {
+      const c = a.table[0];
+      return `<article class="season stagger">
+        <div class="season-champ" style="--c:${c.color}">${champImg(c.main, 'splash')}<div><p>${esc(a.season)} şampiyonu</p><h2>${esc(c.name)}</h2><span>${c.points} puan, ${c.wins} galibiyet, ${c.losses} mağlubiyet</span></div></div>
+        <div class="season-body">
+          <ol>${a.table.map((t) => `<li><span>${esc(t.name)}</span><small>${t.wins} G, ${t.losses} M</small><b>${t.points}</b></li>`).join('')}</ol>
+          ${a.matches.length ? `<details><summary>${a.matches.length} maçın sonuçları</summary><ul>${a.matches.map((m) => {
+            const nm = (n, me) => (m.win === me ? `<b>${esc(n)}</b>` : esc(n));
+            return `<li><small>${m.round}. hafta</small><span>${nm(m.a, 1)} ${m.s1 !== null && m.s2 !== null ? `${m.s1}-${m.s2}` : '-'} ${nm(m.b, 2)}</span></li>`;
+          }).join('')}</ul></details>` : ''}
+        </div>
+      </article>`;
+    }).join('') || empty('Henüz biten sezon yok.');
   }
 
   function featured() {
@@ -247,7 +431,7 @@
     const side = (p, champ, cls) => `
       <div class="side ${cls} ${done ? (m.winnerId === p.id ? 'won' : 'lost') : ''}">
         ${avatar(p, champ)}
-        <span><b>${esc(p.name)}</b><small>${done && m.winnerId === p.id ? 'Kazandı' : esc(champ || p.main)}</small></span>
+        <span><b>${plink(p)}</b><small>${done && m.winnerId === p.id ? 'Kazandı' : esc(champ || p.main)}</small></span>
       </div>`;
     const sub = !m.date ? '' : done ? fmt(m, { day: 'numeric', month: 'short' }) : `${fmt(m, { day: 'numeric', month: 'short' })}<br>${fmt(m, { hour: '2-digit', minute: '2-digit' })}`;
     return `
@@ -285,8 +469,8 @@
     const started = rows.some((r) => r.points || r.wins || r.losses);
     return `<div class="table-scroll"><table class="table ${compact ? 'compact' : ''}">
       <thead><tr>
-        <th scope="col">Sıra</th><th scope="col" class="left">Oyuncu</th><th scope="col"><abbr title="Oynanan">O</abbr></th>
-        <th scope="col"><abbr title="Galibiyet">G</abbr></th><th scope="col"><abbr title="Mağlubiyet">M</abbr></th>
+        <th scope="col">Sıra</th><th scope="col" class="left">Oyuncu</th><th scope="col" class="wide"><abbr title="Oynanan">O</abbr></th>
+        <th scope="col"><abbr title="Galibiyet">G</abbr></th><th scope="col"><abbr title="Mağlubiyet">M</abbr></th><th scope="col"><abbr title="Averaj: kazanılan ve kaybedilen oyunların farkı">Av</abbr></th>
         ${compact ? '' : '<th scope="col" class="wide">Kazanma</th><th scope="col" class="wide">Son 5 maç</th>'}
         <th scope="col">Puan</th>
       </tr></thead>
@@ -295,8 +479,8 @@
         const form = r.form.slice(-5).map((f) => `<i class="${f === 'G' ? 'w' : 'l'}" title="${f === 'G' ? 'Galibiyet' : 'Mağlubiyet'}">${f}</i>`).join('');
         return `<tr class="stagger ${i === 0 && started ? 'first' : ''}" style="--i:${i}">
           <td class="rank">${i + 1}</td>
-          <td class="left"><div class="who">${avatar(r.p)}<span><b>${esc(r.p.name)}</b>${compact ? '' : `<small>${esc(r.p.riotId)}</small>`}</span></div></td>
-          <td>${played}</td><td>${r.wins}</td><td>${r.losses}</td>
+          <td class="left"><div class="who">${avatar(r.p)}<span><b>${plink(r.p)}</b>${compact ? '' : `<small>${esc(r.p.riotId)}</small>`}</span></div></td>
+          <td class="wide">${played}</td><td>${r.wins}</td><td>${r.losses}</td><td>${r.diff > 0 ? '+' : ''}${r.diff}</td>
           ${compact ? '' : `<td class="wide">${played > 0 ? `%${Math.round((r.wins / played) * 100)}` : '–'}</td><td class="wide"><span class="form">${form || '–'}</span></td>`}
           <td class="pts">${r.points}</td>
         </tr>`;
@@ -310,10 +494,18 @@
     }
     const m = featured();
     if (!m) {
-      const over = state.matches.length && rows.length;
-      $('banner').innerHTML = `<div class="banner-solo"><div class="wrap">${over
-        ? `<h1>Şampiyon ${esc(rows[0].p.name)}</h1><p>${rows[0].points} puanla ${esc(state.settings.season || 'turnuvayı')} zirvede bitirdi.</p>`
-        : `<h1>${esc(state.settings.title)}</h1><p>Fikstür hazırlanıyor, ilk maç yakında burada.</p>`}</div></div>`;
+      const end = rows.length ? seasonEnd(rows) : null;
+      if (end?.champion) {
+        const c = end.champion;
+        $('banner').innerHTML = `<div class="champ-banner" style="--c:${c.p.color}">${champImg(c.p.main, 'splash')}<div class="wrap">
+          <p>${esc(state.settings.season || state.settings.title)} şampiyonu</p><h1>${plink(c.p)}</h1>
+          <p>${c.points} puan, ${c.wins} galibiyet, ${c.losses} mağlubiyet</p>
+          <button type="button" class="btn btn-main" id="playChampBtn">Kutlamayı izle</button></div></div>`;
+      } else {
+        $('banner').innerHTML = `<div class="banner-solo"><div class="wrap">${end
+          ? `<h1>Zirvede eşitlik</h1><p>${end.tied.map((r) => esc(r.p.name)).join(' ve ')} her şeyde eşit. Şampiyonu ek maç belirleyecek.</p>`
+          : `<h1>${esc(state.settings.title)}</h1><p>Fikstür hazırlanıyor, ilk maç yakında burada.</p>`}</div></div>`;
+      }
       return;
     }
     const p1 = player(m.p1Id);
@@ -322,7 +514,7 @@
       const i = rows.findIndex((r) => r.p.id === id);
       return `${i + 1}. sırada, ${rows[i].points} puan`;
     };
-    const name = (p) => `<div>${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}<strong>${esc(p.name)}</strong><span>${rec(p.id)}</span></div>`;
+    const name = (p) => `<div>${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}<strong>${plink(p)}</strong><span>${rec(p.id)}</span></div>`;
     $('banner').innerHTML = `
       <div class="duel">
         <div class="duel-side blue">${champImg(m.p1Champ || p1.main, 'splash')}</div>
@@ -362,82 +554,116 @@
     return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId) && (!first || time(first) > Date.now());
   }
 
-  let introRun = 0;
-  async function playIntro() {
+  // Tam ekran gösteri: script sahneleri sırayla kurar, pencere kapanınca wait() akışı keser.
+  let showRun = 0;
+  const STOP = Symbol('gösteri kapandı');
+  async function runShow(label, bars, beat, script) {
     const box = $('intro');
     const stage = $('introStage');
-    if (box.open || document.querySelector('dialog[open]')) return;
-    const run = ++introRun;
-    const live = () => run === introRun && box.open;
-    const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
-    const cast = [...state.players];
-    // Kalabalık kadroda sahneler kısalır, tanıtım uzayıp sıkmaz.
-    const beat = Math.max(1300, Math.min(2300, 20000 / cast.length));
-    // Dik ekranda şampiyonu ortalayan görsel kullanılır.
-    const art = innerHeight > innerWidth ? 'centered' : 'splash';
-    const first = firstMatch();
-    const { title, season } = state.settings;
-
-    const scene = (html, cls = '', style = '') => {
+    if (document.querySelector('dialog[open]')) return;
+    const run = ++showRun;
+    const wait = async (ms) => {
+      await new Promise((done) => { setTimeout(done, ms); });
+      if (run !== showRun || !box.open) throw STOP;
+    };
+    const scene = (html, cls = '') => {
       const el = document.createElement('div');
       el.className = `scene ${cls}`;
-      el.style.cssText = style;
       el.innerHTML = html;
       stage.append(el);
       // Yeni sahne öncekinin üstünü kapladıktan sonra eskiyi kaldır.
       setTimeout(() => { while (el.isConnected && el.previousElementSibling) el.previousElementSibling.remove(); }, 750);
-      return el;
     };
-    const ready = cast.map((p) => {
-      const src = champImg(p.main, art).match(/src="([^"]+)"/)?.[1];
-      if (!src) return null;
-      const img = new Image();
-      img.src = src;
-      return Promise.race([img.decode().catch(() => {}), wait(2500)]);
-    });
-
     stage.innerHTML = '';
-    $('introBars').innerHTML = cast.map(() => '<i></i>').join('');
+    $('introBars').innerHTML = '<i></i>'.repeat(bars);
     $('introBars').style.setProperty('--beat', `${beat}ms`);
     $('introClose').textContent = 'Geç';
+    box.setAttribute('aria-label', label);
     box.showModal();
+    try {
+      await script({ scene, wait, mark: (i) => { $('introBars').children[i].className = 'on'; } });
+      box.close();
+    } catch (e) { if (e !== STOP) { box.close(); throw e; } }
+  }
+  // Dik ekranda şampiyonu ortalayan görsel kullanılır.
+  const artKind = () => (innerHeight > innerWidth ? 'centered' : 'splash');
+  function preload(p) {
+    const src = champImg(p.main, artKind()).match(/src="([^"]+)"/)?.[1];
+    if (!src) return null;
+    const img = new Image();
+    img.src = src;
+    return Promise.race([img.decode().catch(() => {}), new Promise((done) => { setTimeout(done, 2500); })]);
+  }
+  const UNDERLINE = '<svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path class="ink" pathLength="1" d="M3 8C40 3 90 3 130 5s50 3 67-1" /></svg>';
+  const opening = (over, title, under) => `<div class="intro-title"><p>${esc(over)}</p><h2>${esc(title)}</h2>${UNDERLINE}<p>${esc(under)}</p></div>`;
+  const playerScene = (p, quote, sub) => `${champImg(p.main, artKind())}<div class="intro-player">${quote ? `<q>${esc(quote)}</q>` : ''}<strong>${esc(p.name)}</strong><span>${esc(sub)}</span></div>`;
 
-    scene(`<div class="intro-title"><p>${esc(season)}</p><h2>${esc(title)}</h2><svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path class="ink" pathLength="1" d="M3 8C40 3 90 3 130 5s50 3 67-1" /></svg><p>${cast.length} oyuncu, tek şampiyon</p></div>`, 'opening');
-    await wait(2300);
+  function playIntro() {
+    const cast = [...state.players];
+    // Kalabalık kadroda sahneler kısalır, tanıtım uzayıp sıkmaz.
+    const beat = Math.max(1300, Math.min(2300, 20000 / cast.length));
+    const first = firstMatch();
+    const { title, season } = state.settings;
+    return runShow('Oyuncu tanıtımı', cast.length, beat, async ({ scene, wait, mark }) => {
+      const ready = cast.map(preload);
+      scene(opening(season, title, `${cast.length} oyuncu, tek şampiyon`), 'opening');
+      await wait(2300);
+      for (let i = 0; i < cast.length; i++) {
+        await ready[i];
+        await wait(0);
+        const p = cast[i];
+        scene(playerScene(p, p.tagline, [p.main, p.riotId].filter(Boolean).join(', ')), i % 2 ? 'red' : 'blue');
+        mark(i);
+        await wait(beat);
+      }
+      scene(`<div class="lineup">${cast.map((p, i) => `<div style="--c:${p.color};--i:${i}">${champImg(p.main, 'loading').replace('loading="lazy"', '')}<b>${esc(p.name)}</b></div>`).join('')}</div>
+        <div class="intro-end"><h2>${first ? 'Lig başlıyor' : 'Lig yakında başlıyor'}</h2>
+          ${first ? `<p>${fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p><div class="count" data-at="${time(first)}"></div>` : ''}</div>`, 'finale');
+      $('introClose').textContent = 'Siteye gir';
+      tick();
+      await wait(9000);
+    });
+  }
 
-    for (let i = 0; i < cast.length; i++) {
-      await ready[i];
-      if (!live()) return;
-      const p = cast[i];
-      scene(`${champImg(p.main, art)}
-        <div class="intro-player">
-          ${p.tagline ? `<q>${esc(p.tagline)}</q>` : ''}
-          <strong>${esc(p.name)}</strong>
-          <span>${esc([p.main, p.riotId].filter(Boolean).join(', '))}</span>
-        </div>`, i % 2 ? 'red' : 'blue');
-      $('introBars').children[i].className = 'on';
-      await wait(beat);
-      if (!live()) return;
-    }
-
-    scene(`<div class="lineup">${cast.map((p, i) => `<div style="--c:${p.color};--i:${i}">${champImg(p.main, 'loading').replace('loading="lazy"', '')}<b>${esc(p.name)}</b></div>`).join('')}</div>
-      <div class="intro-end"><h2>${first ? 'Lig başlıyor' : 'Lig yakında başlıyor'}</h2>
-        ${first ? `<p>${fmt(first, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</p><div class="count" data-at="${time(first)}"></div>` : ''}</div>`, 'finale');
-    $('introClose').textContent = 'Siteye gir';
-    tick();
-    await wait(9000);
-    if (live()) box.close();
+  function playChampion() {
+    const end = seasonEnd();
+    if (!end?.champion) return undefined;
+    const podium = end.rows.slice(0, 3).map((r, i) => ({ ...r, place: i + 1 })).reverse();
+    return runShow('Şampiyon kutlaması', podium.length, 2600, async ({ scene, wait, mark }) => {
+      const ready = podium.map((r) => preload(r.p));
+      scene(opening(state.settings.season, 'Sezon bitti', `${state.matches.length} maç oynandı, masa kararını verdi`), 'opening');
+      await wait(2600);
+      for (let i = 0; i < podium.length; i++) {
+        const r = podium[i];
+        await ready[i];
+        await wait(0);
+        mark(i);
+        if (r.place > 1) {
+          scene(playerScene(r.p, `${r.place}. sırada bitirdi`, `${r.points} puan, ${r.wins} galibiyet`), i % 2 ? 'red' : 'blue');
+          await wait(2600);
+        } else {
+          const confetti = Array.from({ length: 70 }, () => `<i style="left:${Math.random() * 100}%;--d:${(Math.random() * 4).toFixed(2)}s;--t:${(3 + Math.random() * 3).toFixed(2)}s;--r:${Math.round(Math.random() * 900 - 450)}deg;--x:${Math.round(Math.random() * 16 - 8)}vw"></i>`).join('');
+          scene(`${champImg(r.p.main, artKind())}<div class="confetti" aria-hidden="true">${confetti}</div>
+            <div class="crown">${icon('cup')}<p>${esc(state.settings.season)} şampiyonu</p><h2>${esc(r.p.name)}</h2>${UNDERLINE}<p>${r.points} puan, ${r.wins} galibiyet, ${r.losses} mağlubiyet</p></div>`, 'champion');
+          $('introClose').textContent = 'Siteye gir';
+          await wait(14000);
+        }
+      }
+    });
   }
 
   // Her ziyarette bir kez, sadece ana sayfada kendiliğinden oynar.
-  function autoIntro() {
-    const key = 'analiz_masasi_intro';
-    if ($('page-ana').hidden || !preseason() || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  function autoShow() {
+    if ($('page-ana').hidden || offline || document.querySelector('dialog[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const champ = seasonEnd()?.champion;
+    const key = champ ? 'analiz_masasi_kutlama' : 'analiz_masasi_intro';
+    if (!champ && !preseason()) return;
+    const mark = champ ? `${state.settings.season}|${champ.p.id}` : '1';
     try {
-      if (sessionStorage.getItem(key)) return;
-      sessionStorage.setItem(key, '1');
+      if (sessionStorage.getItem(key) === mark) return;
+      sessionStorage.setItem(key, mark);
     } catch { return; }
-    playIntro();
+    if (champ) playChampion(); else playIntro();
   }
 
   function renderTicker(rows) {
@@ -453,6 +679,23 @@
     while (items.length < 8) items.push(...items);
     const run = items.map((t) => `<span>${esc(t)}</span>`).join('');
     $('ticker').innerHTML = `<div class="ticker"><strong>Son durum</strong><div class="ticker-view"><div class="ticker-track" style="--dur:${items.length * 5}s">${run}<div aria-hidden="true" style="display:contents">${run}</div></div></div></div>`;
+  }
+
+  function renderEvent() {
+    const ev = state.settings.event;
+    const p = player(ev.playerId);
+    const art = p ? champImg(p.main, 'splash') : '';
+    $('event').hidden = !ev.title;
+    $('event').innerHTML = !ev.title ? '' : `
+      <div class="wrap event-grid ${art ? '' : 'no-art'}">
+        ${art ? `<div class="event-art">${art}<svg viewBox="0 0 170 130" preserveAspectRatio="none" aria-hidden="true"><path class="ink" pathLength="1" d="M118 14C70 0 14 22 10 64s44 56 84 52 70-32 64-66S108 6 62 16" /></svg><b>${esc(p.name)}</b></div>` : ''}
+        <div class="event-body">
+          <p class="event-label" id="eventLabel">Haftanın olayı</p>
+          <h2>${esc(ev.title)}</h2>
+          ${ev.text ? `<p class="event-text">${esc(ev.text)}</p>` : ''}
+          ${ev.link ? `<a class="btn btn-main" href="${esc(ev.link)}" target="_blank" rel="noopener noreferrer">Klibi izle</a>` : ''}
+        </div>
+      </div>`;
   }
 
   function renderFixtures() {
@@ -473,6 +716,10 @@
 
     renderBanner(rows);
     renderTicker(rows);
+    renderEvent();
+    renderSeasons();
+    const badges = allBadges(rows);
+    if (profileId) renderProfile(rows, badges);
     const next = featured();
     $('homeStandings').innerHTML = tableHtml(rows.slice(0, 6), true);
     $('homeResults').innerHTML = matchList(done.slice(0, 3), 'Henüz maç oynanmadı.');
@@ -483,25 +730,26 @@
     $('playerFilter').value = playerFilter;
     renderFixtures();
 
-    $('pointsHint').textContent = `Galibiyet ${s.winPoints} puan, mağlubiyet ${s.lossPoints} puan`;
+    $('pointsHint').textContent = `Galibiyet ${s.winPoints} puan, mağlubiyet ${s.lossPoints} puan. Puan eşitse skor averajı (2-0 galibiyet +2, 2-1 galibiyet +1), sonra aralarındaki maç belirler.`;
     $('standings').innerHTML = tableHtml(rows);
     $('playersHint').textContent = `${players.length} kişi masada`;
     $('players').innerHTML = rows.map((r, i) => `
-      <article class="player stagger" style="--c:${r.p.color};--i:${i}">
+      <a class="player stagger" href="${profileUrl(r.p)}" style="--c:${r.p.color};--i:${i}">
         ${champImg(r.p.main, 'loading')}
         <div class="player-info">
           <h2>${esc(r.p.name)}</h2>
           ${r.p.tagline ? `<q>${esc(r.p.tagline)}</q>` : ''}
           <p>${esc([r.p.main, r.p.riotId].filter(Boolean).join(', '))}</p>
           <p class="record">${i + 1}. sırada, ${r.wins} galibiyet, ${r.losses} mağlubiyet</p>
+          ${badges.get(r.p.id).length ? `<p class="badge-row">${badges.get(r.p.id).slice(0, 3).map(badgeHtml).join('')}</p>` : ''}
         </div>
-      </article>`).join('') || empty('Henüz oyuncu eklenmedi.');
+      </a>`).join('') || empty('Henüz oyuncu eklenmedi.');
   }
 
   /* ---------- Panel ---------- */
   const v = (x) => (x === null ? '' : x);
 
-  const statusText = (m) => (m.winnerId ? `Kazanan: ${esc(player(m.winnerId).name)}` : 'Sonuç bekleniyor');
+  const statusText = (m) => (m.winnerId ? `Kazanan: ${esc(player(m.winnerId).name)}${m.p1Score === null || m.p2Score === null ? ' (skor yazılmadı, averaja sayılmaz)' : ''}` : 'Sonuç bekleniyor');
 
   // Tarihi olan ve henüz oynanmamış maçlar kaydırılabilir. Hafta 0: bütün fikstür.
   const movable = (round, after) => state.matches.filter((m) => (after ? m.round >= round : m.round === round) && !m.winnerId && m.date);
@@ -577,6 +825,15 @@
     const s = state.settings;
     $('cfgWin').value = s.winPoints;
     $('cfgLoss').value = s.lossPoints;
+    $('evPlayer').innerHTML = `<option value="">Kimse (görselsiz)</option>${opts}`;
+    $('evPlayer').value = player(s.event.playerId) ? s.event.playerId : '';
+    $('evTitle').value = s.event.title;
+    $('evText').value = s.event.text;
+    $('evLink').value = s.event.link;
+    $('eventState').textContent = s.event.title ? 'Şu an yayında' : 'Şu an sitede görünmüyor';
+    $('eventClearBtn').hidden = !s.event.title;
+    $('nextSeason').value = s.season.replace(/\d+(?!.*\d)/, (n) => Number(n) + 1);
+    $('adminSeasons').innerHTML = state.archive.map((a) => `<div class="ap" data-id="${esc(a.id)}"><div><b>${esc(a.season)}</b><small>Şampiyon ${esc(a.table[0].name)}</small></div><button type="button" class="btn btn-danger">Arşivden sil</button></div>`).join('');
     $('cfgTitle').value = s.title;
     $('cfgSeason').value = s.season;
     $('cfgSubtitle').value = s.subtitle;
@@ -656,8 +913,14 @@
   /* ---------- Sayfa geçişi ---------- */
   let enterTimer;
   function route() {
-    const name = location.hash.replace(/^#\/?/, '') || 'ana';
+    const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'ana').split('/');
     const page = $(`page-${name}`) || $('page-ana');
+    profileId = '';
+    if (name === 'oyuncu') {
+      try { profileId = decodeURIComponent(arg || ''); } catch { /* bozuk adres: bulunamadı yazar */ }
+      const rows = table();
+      renderProfile(rows, allBadges(rows));
+    }
     document.querySelectorAll('.page').forEach((p) => { p.hidden = p !== page; p.classList.remove('enter'); });
     void page.offsetWidth;
     page.classList.add('enter');
@@ -665,9 +928,10 @@
     enterTimer = setTimeout(() => page.classList.remove('enter'), 1800);
     let label = '';
     document.querySelectorAll('.nav a').forEach((a) => {
-      const on = `page-${a.dataset.route}` === page.id;
+      const on = `page-${a.dataset.route}` === page.id || (name === 'oyuncu' && a.dataset.route === 'oyuncular');
       if (on) { a.setAttribute('aria-current', 'page'); label = a.textContent; a.parentElement.scrollLeft = a.offsetLeft - a.parentElement.offsetLeft - 60; } else a.removeAttribute('aria-current');
     });
+    if (name === 'oyuncu') label = player(profileId)?.name || 'Oyuncu bulunamadı';
     document.title = page.id === 'page-ana' ? `${state.settings.title} | LoL 1v1` : `${label} | ${state.settings.title}`;
     window.scrollTo(0, 0);
   }
@@ -678,7 +942,7 @@
     const sync = async () => {
       if (document.hidden || dirty || saving) return;
       try {
-        if (await pull()) { renderSite(); if ($('adminDialog').open) renderAdmin(); }
+        if (await pull()) { renderSite(); if ($('adminDialog').open) renderAdmin(); else autoShow(); }
       } catch { /* bir sonraki denemede alınır */ }
     };
     setInterval(sync, 30000);
@@ -695,10 +959,10 @@
     });
     $('playerFilter').addEventListener('change', (e) => { playerFilter = e.target.value; renderFixtures(); });
 
-    $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); });
+    $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); if (e.target.closest('#playChampBtn')) playChampion(); });
     $('introClose').addEventListener('click', () => $('intro').close());
     $('intro').addEventListener('close', () => {
-      introRun++;
+      showRun++;
       $('introStage').innerHTML = '';
       route(); // ana sayfa giriş animasyonuyla açılsın
     });
@@ -886,6 +1150,22 @@
       commit('Puanlama kaydedildi.');
     });
 
+    /* Haftanın olayı */
+    $('eventForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const title = $('evTitle').value.trim();
+      if (!title) { toast('Önce bir başlık yaz.'); return; }
+      const link = $('evLink').value.trim();
+      if (link && !/^https?:\/\//i.test(link)) { toast('Klip linki https:// ile başlamalı.'); return; }
+      state.settings.event = { title, text: $('evText').value.trim(), playerId: $('evPlayer').value, link };
+      commit('Haftanın olayı güncellendi.');
+    });
+    $('eventClearBtn').addEventListener('click', () => {
+      if (!confirm('Haftanın olayı silinip siteden kaldırılsın mı?')) return;
+      state.settings.event = { title: '', text: '', playerId: '', link: '' };
+      commit('Haftanın olayı kaldırıldı.');
+    });
+
     /* Ayarlar */
     $('settingsForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -895,6 +1175,35 @@
       s.subtitle = $('cfgSubtitle').value.trim();
       s.rules = $('cfgRules').value.trim();
       commit('Ayarlar kaydedildi.');
+    });
+    $('archiveForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const rows = table();
+      const left = pending().length;
+      if (!state.matches.some((m) => m.winnerId)) { toast('Arşivlenecek sonuç yok.'); return; }
+      if (rows.some((r) => r.tiedTop)) { toast('Zirvede eşitlik var. Önce ek maç ekleyip sonucunu gir.'); return; }
+      const champ = rows[0].p;
+      if (!confirm(`${left ? `DİKKAT: ${left} maç henüz oynanmadı ve silinecek.\n\n` : ''}${state.settings.season} şampiyonu ${champ.name} olarak arşivlensin, fikstür ve puanlar sıfırlansın mı?`)) return;
+      state.archive.push({
+        id: uid('s'),
+        season: state.settings.season || 'Sezon',
+        endedAt: Date.now(),
+        championId: champ.id,
+        table: rows.map((r) => ({ name: r.p.name, main: r.p.main, color: r.p.color, points: r.points, wins: r.wins, losses: r.losses })),
+        matches: finished().reverse().map((m) => ({ round: m.round, a: player(m.p1Id).name, b: player(m.p2Id).name, s1: m.p1Score, s2: m.p2Score, win: m.winnerId === m.p1Id ? 1 : 2, method: m.method })),
+      });
+      state.matches = [];
+      state.settings.featuredId = '';
+      state.settings.season = $('nextSeason').value.trim();
+      clearAdjust();
+      commit('Sezon arşivlendi, yeni sezon hazır.');
+    });
+    $('adminSeasons').addEventListener('click', (e) => {
+      const id = e.target.closest('button') && e.target.closest('.ap').dataset.id;
+      const a = state.archive.find((x) => x.id === id);
+      if (!a || !confirm(`${a.season} arşivden silinsin mi? Bu geri alınamaz.`)) return;
+      state.archive = state.archive.filter((x) => x !== a);
+      commit('Sezon arşivden silindi.');
     });
     $('resetScoresBtn').addEventListener('click', () => {
       if (!confirm('Bütün sonuçlar ve elle düzeltmeler silinsin mi? Fikstür kalır.')) return;
@@ -939,6 +1248,6 @@
     renderSite();
     route();
     bind();
-    autoIntro();
+    autoShow();
   })();
 })();

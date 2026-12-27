@@ -166,6 +166,86 @@ input.input, select.input { height: 42px; }
 .ticker-track span { padding: 9px 26px; white-space: nowrap; }
 @keyframes slide { to { transform: translateX(-50%); } }
 
+/* Rozetler, şampiyon, profil */
+.plink { text-decoration: none; }
+.plink:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.icon { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.badge-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 6px; border-radius: 4px; background: var(--ink); color: #1b1822; font-size: 0.8125rem; font-weight: 600; }
+.badge .icon { width: 16px; height: 16px; }
+
+.champ-banner, .profile-hero { position: relative; display: flex; align-items: flex-end; overflow: hidden; background: var(--c); }
+.champ-banner { min-height: clamp(430px, 64vh, 620px); }
+.profile-hero { min-height: clamp(340px, 52vh, 480px); }
+.champ-banner > img, .profile-hero > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
+.champ-banner::after, .profile-hero::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, var(--bg) 3%, #15131cc4 38%, transparent 78%); }
+.champ-banner .wrap, .profile-hero .wrap { position: relative; z-index: 1; padding-block: 120px 34px; }
+.champ-banner h1, .profile-hero h1 { font-size: clamp(3.4rem, 12vw, 8.5rem); line-height: 0.9; font-style: italic; font-weight: 800; overflow-wrap: anywhere; margin-block: 8px 14px; }
+.champ-banner p { font-size: 1.2rem; font-weight: 600; }
+.champ-banner p:first-child { font: 700 2.2rem/1 var(--hand); color: var(--ink); }
+.champ-banner .btn { margin-top: 20px; }
+.profile-hero q { font: 600 1.8rem/1.1 var(--hand); color: var(--ink); quotes: none; }
+.profile-hero p { font-weight: 600; }
+.enter .profile-hero .wrap, .enter .champ-banner .wrap { animation: rise 0.7s 0.1s var(--out) backwards; }
+.profile { display: grid; gap: 52px; padding-block: 34px 80px; }
+.profile-missing { padding-block: 60px; }
+.profile h2 { font-size: 1.9rem; margin-bottom: 16px; }
+.profile h2.gap { margin-top: 36px; }
+.stats { display: flex; flex-wrap: wrap; gap: 22px 44px; margin: 0; }
+.stats div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.stats dt { color: var(--soft); }
+.stats dd { margin: 0; font: 700 2.6rem/1.05 var(--display); font-variant-numeric: tabular-nums; }
+.badges { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
+.badges li { display: flex; align-items: center; gap: 14px; padding: 13px 16px; background: var(--ink); color: #1b1822; border-radius: 6px; }
+.badges .icon { width: 34px; height: 34px; }
+.badges b { display: block; font: 700 1.35rem/1.1 var(--display); }
+.profile-cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 48px; }
+.rivals { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rivals li { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 8px 14px 8px 8px; background: var(--panel); border-radius: 6px; font-weight: 600; }
+.rivals.plain li { min-height: 46px; padding-left: 14px; }
+.rivals .avatar { width: 42px; height: 42px; }
+.rivals li > :nth-last-child(1) { margin-left: auto; }
+.rivals b { font: 700 1.4rem/1 var(--display); font-variant-numeric: tabular-nums; }
+.rivals small { color: var(--soft); font-size: 0.9375rem; font-weight: 400; }
+.rivals .plink { min-width: 0; overflow-wrap: anywhere; }
+.rivals .bar { width: 34%; height: 8px; margin-left: auto; background: #a92337; flex: none; }
+.rivals .bar + b { margin-left: 0; min-width: 48px; text-align: right; }
+.bar i { display: block; height: 100%; background: #2c9c66; }
+
+/* Sezonlar */
+.season { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); background: var(--panel); border-radius: 8px; overflow: hidden; margin-bottom: 28px; }
+.season-champ { position: relative; min-height: 340px; display: flex; align-items: flex-end; background: var(--c); overflow: hidden; }
+.season-champ img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
+.season-champ > div { position: relative; width: 100%; padding: 90px 24px 22px; background: linear-gradient(to top, #15131cf2 30%, transparent); font-weight: 600; }
+.season-champ p { font: 700 1.7rem/1 var(--hand); color: var(--ink); }
+.season-champ h2 { margin-block: 6px 8px; font-size: 3.2rem; font-style: italic; font-weight: 800; overflow-wrap: anywhere; }
+.season-body { padding: 20px 24px; }
+.season-body ol, .season-body ul { list-style: none; margin: 0; padding: 0; }
+.season-body ol { counter-reset: sira; }
+.season-body li { display: flex; align-items: baseline; gap: 12px; padding-block: 7px; border-bottom: 1px solid var(--line); }
+.season-body ol li::before { counter-increment: sira; content: counter(sira) '.'; min-width: 1.6em; color: var(--soft); }
+.season-body small { color: var(--soft); }
+.season-body ol small { margin-left: auto; }
+.season-body ol b { min-width: 2.2em; text-align: right; font: 700 1.4rem/1 var(--display); }
+.season-body summary { margin-top: 16px; cursor: pointer; font-weight: 600; }
+
+/* Haftanın olayı */
+.event { background: var(--panel); border-bottom: 1px solid var(--line); padding-block: 48px; }
+.event-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 48px; align-items: center; }
+.event-grid.no-art { grid-template-columns: minmax(0, 1fr); }
+.event-art { position: relative; aspect-ratio: 16 / 10; }
+.event-art img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 15%; border-radius: 6px; display: block; }
+.event-art svg { position: absolute; left: 34%; top: 3%; width: 48%; height: 66%; overflow: visible; }
+.event-art .ink { vector-effect: non-scaling-stroke; stroke-width: 5; stroke-dasharray: none; }
+.enter .event-art .ink { animation: ink-in 0.6s 0.6s ease-out backwards; }
+@keyframes ink-in { from { opacity: 0; } }
+.event-art b { position: absolute; left: 0; bottom: 18px; padding: 7px 18px 8px; background: var(--ink); color: #1b1822; font: italic 800 1.7rem/1 var(--display); }
+.event-label { font: 700 1.9rem/1 var(--hand); color: var(--ink); }
+.event-body h2 { margin-top: 10px; font-size: clamp(2.1rem, 4.6vw, 3.5rem); font-style: italic; font-weight: 800; overflow-wrap: anywhere; text-wrap: balance; }
+.event-text { margin-top: 16px; max-width: 62ch; font-size: 1.0625rem; color: #d8d2e4; white-space: pre-line; overflow-wrap: anywhere; }
+.event-body .btn { margin-top: 22px; }
+.enter .event-body { animation: rise 0.6s 0.25s var(--out) backwards; }
+
 /* Ana sayfa */
 .home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 48px; padding-block: 56px; }
 .sub-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
@@ -258,7 +338,8 @@ input.input, select.input { height: 42px; }
 
 /* Tanıtım */
 .intro { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; overflow: hidden; background: #0e0c13; }
-.intro-close { position: absolute; right: 32px; bottom: 32px; }
+#introStage { position: absolute; inset: 0; isolation: isolate; }
+.intro-close { position: absolute; z-index: 1; right: 32px; bottom: 32px; }
 .intro-bars { position: absolute; inset: 18px 32px auto; display: flex; gap: 6px; }
 .intro-bars i { flex: 1; height: 4px; background: #ffffff40; overflow: hidden; }
 .intro-bars .on::after { content: ''; display: block; height: 100%; background: var(--ink); animation: fill var(--beat) linear backwards; }
@@ -294,6 +375,22 @@ input.input, select.input { height: 42px; }
 .intro-end h2 { font-size: clamp(3rem, 9vw, 7rem); font-style: italic; font-weight: 800; }
 .intro-end p { margin-block: 12px 14px; font-size: 1.2rem; font-weight: 600; }
 .intro-end .count { justify-content: center; }
+
+/* Şampiyon kutlaması */
+.scene.champion { animation: wipe-r 0.65s var(--out); }
+.scene.champion::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, #0e0c13 4%, #0e0c13b8 45%, transparent 85%); }
+.crown { position: absolute; z-index: 2; inset: auto 24px 11vh; text-align: center; font-size: 1.25rem; font-weight: 600; }
+.crown > * { animation: rise 0.8s 0.5s var(--out) backwards; }
+.crown > .icon { width: clamp(84px, 13vh, 130px); height: clamp(84px, 13vh, 130px); color: var(--ink); stroke-width: 1.4; animation-delay: 0.3s; }
+.crown p:nth-of-type(1) { font: 700 clamp(1.8rem, 4vw, 3rem)/1 var(--hand); color: var(--ink); }
+.crown h2 { margin-top: 6px; font-size: clamp(4.2rem, 16vw, 13rem); line-height: 0.88; font-style: italic; font-weight: 800; overflow-wrap: anywhere; animation-delay: 0.65s; }
+.crown svg:not(.icon) { display: block; width: min(560px, 80%); height: 22px; margin: 12px auto 16px; }
+.confetti { position: absolute; inset: 0; z-index: 1; overflow: hidden; }
+.confetti i { position: absolute; top: -24px; width: 10px; height: 18px; background: var(--ink); animation: fall var(--t) var(--d) linear infinite backwards; }
+.confetti i:nth-child(3n) { background: var(--blue); }
+.confetti i:nth-child(3n + 1) { background: var(--red); }
+.confetti i:nth-child(5n) { background: var(--text); width: 8px; height: 8px; }
+@keyframes fall { to { transform: translate(var(--x), 108vh) rotate(var(--r)); } }
 
 /* Pencereler */
 dialog { color: var(--text); background: var(--panel); border: 0; padding: 0; }
@@ -378,6 +475,9 @@ dialog::backdrop { background: #0b0910c7; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, -16px); } }
 
 @media (max-width: 900px) {
+  .event { padding-block: 32px; }
+  .profile-cols, .season { grid-template-columns: minmax(0, 1fr); }
+  .event-grid { grid-template-columns: minmax(0, 1fr); gap: 26px; }
   .topbar-inner { flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding-top: 10px; }
   .nav { order: 3; width: 100%; margin: 0; }
   .nav a { padding-inline: 10px; }
@@ -399,6 +499,11 @@ dialog::backdrop { background: #0b0910c7; }
 }
 @media (max-width: 620px) {
   .intro-close { right: 16px; bottom: 20px; }
+  .crown { inset: auto 16px 110px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .stats dd { font-size: 2.1rem; }
+  .profile { gap: 40px; }
+  .rivals .bar { width: 22%; }
   .intro-bars { inset-inline: 16px; }
   .intro-player { inset: auto 20px 110px; }
   .intro-end { padding-bottom: 100px; }
@@ -429,4 +534,5 @@ dialog::backdrop { background: #0b0910c7; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .ticker-view { overflow-x: auto; }
+  .confetti { display: none; }
 }
