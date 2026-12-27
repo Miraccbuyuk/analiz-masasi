@@ -21,6 +21,7 @@
   let state;
   let offline = false; // veritabanı okunamadı
   let dirty = false;
+  let edits = 0; // kaç kez kaydedildi
   let saving = null;
   let filter = 'all';
   let profileId = '';
@@ -78,6 +79,29 @@
     rules: 'Maçlar Howling Abyss haritasında 1v1 oynanır. İlk kanı alan, 100 minyona ulaşan ya da ilk kuleyi yıkan oyunu kazanır.',
   };
 
+  // Her karşılaşma en fazla 3 maçtır; games dizisi her birinin kazananını (1 sol, 2 sağ, 0 belli değil),
+  // şampiyonlarını ve kazanma şeklini tutar.
+  const winsFor = (a, b) => (a === 2 && !b ? [1, 1, 0] : b === 2 && !a ? [2, 2, 0] : a === 2 && b === 1 ? [0, 0, 1] : a === 1 && b === 2 ? [0, 0, 2]
+    : a === 1 && !b ? [1, 0, 0] : b === 1 && !a ? [2, 0, 0] : [0, 0, 0]);
+  function readGames(m, a, b) {
+    const list = Array.isArray(m.games) ? m.games : null;
+    const wins = winsFor(a, b);
+    // Eski kayıtlarda karşılaşma başına tek şampiyon vardı; son maça yazılır.
+    const last = Math.max(0, Math.min(2, (a || 0) + (b || 0) - 1));
+    return [0, 1, 2].map((i) => {
+      const g = list ? list[i] || {} : { win: wins[i], ...(i === last && { p1Champ: m.p1Champ, p2Champ: m.p2Champ, method: m.method }) };
+      return { win: [1, 2].includes(g.win) ? g.win : 0, p1Champ: String(g.p1Champ || ''), p2Champ: String(g.p2Champ || ''), method: METHODS.includes(g.method) ? g.method : '' };
+    });
+  }
+  // Görsellerde o karşılaşmada ilk seçilen şampiyon, özet satırında bütün kazanma şekilleri kullanılır.
+  function derive(m) {
+    const first = (f) => m.games.map((g) => g[f]).find(Boolean) || '';
+    m.p1Champ = first('p1Champ');
+    m.p2Champ = first('p2Champ');
+    m.method = [...new Set(m.games.map((g) => g.method).filter(Boolean))].join(', ');
+    return m;
+  }
+
   // Dışarıdan gelen her veri (veritabanı, dosya, tarayıcı kaydı) buradan geçer.
   function normalize(raw) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.players)) throw new Error('Geçersiz veri');
@@ -91,6 +115,7 @@
       winPoints: num(s.winPoints, 3),
       lossPoints: num(s.lossPoints, 0),
       featuredId: String(s.featuredId || ''),
+      seasonOver: s.seasonOver === true, // moderatör sezon bitişini yayınladı
       look: LOOKS.includes(s.look) ? s.look : '',
       event: {
         title: String(s.event?.title || ''),
@@ -115,7 +140,7 @@
     const score = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Number(v)));
     const matches = (Array.isArray(raw.matches) ? raw.matches : [])
       .filter((m) => m && ids.has(m.p1Id) && ids.has(m.p2Id) && m.p1Id !== m.p2Id)
-      .map((m) => ({
+      .map((m) => derive({
         id: String(m.id || uid('m')),
         round: Math.max(1, Math.floor(num(m.round, 1))),
         p1Id: m.p1Id,
@@ -123,9 +148,7 @@
         winnerId: m.winnerId === m.p1Id || m.winnerId === m.p2Id ? m.winnerId : null,
         p1Score: score(m.p1Score),
         p2Score: score(m.p2Score),
-        method: String(m.method || ''),
-        p1Champ: String(m.p1Champ || ''),
-        p2Champ: String(m.p2Champ || ''),
+        games: readGames(m, score(m.p1Score), score(m.p2Score)),
         startedAt: Math.max(0, num(m.startedAt)), // moderatör maçı başlattığı an
         date: m.date && !Number.isNaN(new Date(m.date).getTime()) ? String(m.date) : '',
       }));
@@ -185,9 +208,11 @@
 
   // Güncel durumu alır; değiştiyse true döner.
   async function pull() {
+    const at = edits;
     const rows = await api('/rest/v1/turnuva?id=eq.1&select=data');
     if (!rows.length) throw new Error('Kayıt satırı yok');
-    if (dirty) return false; // istek sürerken moderatör değişiklik yaptı
+    // İstek sürerken moderatör değişiklik yaptıysa gelen veri eskimiştir, kaydı bitmiş olsa bile kullanılmaz.
+    if (dirty || at !== edits) return false;
     const was = offline;
     offline = false;
     const data = rows[0].data;
@@ -205,8 +230,10 @@
 
   // Kayıtlar sırayla gider; gönderim sürerken gelen değişiklikler bir sonrakine kalır.
   function save() {
+    if (!seasonEnd()?.champion) state.settings.seasonOver = false; // maç eklendi ya da sonuç geri alındı
     state.updatedAt = Date.now();
     dirty = true;
+    edits += 1;
     saving ||= flush().finally(() => { saving = null; });
     return saving;
   }
@@ -287,6 +314,9 @@
     return { rows, tied: tied.length ? [rows[0], ...tied] : null, champion: tied.length ? null : rows[0] };
   }
 
+  // Ziyaretçiler şampiyonu ancak moderatör yayınlayınca görür.
+  const publicEnd = (rows) => (state.settings.seasonOver ? seasonEnd(rows) : null);
+
   /* ---------- Oyuncu analizi ---------- */
   function analyse(id) {
     const matches = state.matches.filter((m) => m.p1Id === id || m.p2Id === id).sort(byTime);
@@ -304,16 +334,21 @@
       // Artı: galibiyet serisi, eksi: mağlubiyet serisi.
       a.streak = won ? Math.max(a.streak, 0) + 1 : Math.min(a.streak, 0) - 1;
       a.best = Math.max(a.best, a.streak);
-      const typed = first ? m.p1Champ : m.p2Champ;
-      if (typed) a.picked.add(slug(typed));
-      const champ = typed || me.main;
-      if (champ) {
+      const typed = (g) => (first ? g.p1Champ : g.p2Champ);
+      const anyTyped = m.games.some(typed);
+      m.games.forEach((g) => {
+        if (typed(g)) a.picked.add(slug(typed(g)));
+        if (!g.win) return;
+        const mineWon = (g.win === 1) === first;
+        if (mineWon && g.method) a.methods.set(g.method, (a.methods.get(g.method) || 0) + 1);
+        // Hiç şampiyon yazılmamışsa ana şampiyonuyla oynadığı varsayılır.
+        const champ = typed(g) || (anyTyped ? '' : me.main);
+        if (!champ) return;
         const key = champs.get(slug(champ)) || champ;
         const c = a.champs.get(key) || { name: champ, n: 0, w: 0 };
-        c.n += 1; c.w += won ? 1 : 0;
+        c.n += 1; c.w += mineWon ? 1 : 0;
         a.champs.set(key, c);
-      }
-      if (won && m.method) a.methods.set(m.method, (a.methods.get(m.method) || 0) + 1);
+      });
       const [mine, theirs] = first ? [m.p1Score, m.p2Score] : [m.p2Score, m.p1Score];
       if (won && mine >= 2 && theirs === 0) a.clean += 1;
     });
@@ -337,7 +372,7 @@
   // Rozetler elle verilmez, maç sonuçlarından hesaplanır.
   function allBadges(rows) {
     const info = new Map(rows.map((r) => [r.p.id, analyse(r.p.id)]));
-    const end = seasonEnd(rows);
+    const end = publicEnd(rows);
     const most = (method) => Math.max(2, ...[...info.values()].map((a) => a.methods.get(method) || 0));
     const top = { kan: most('İlk Kan'), kule: most('İlk Kule'), cs: most('100 Minyon') };
     const leader = rows[0]?.points > 0 && !rows.some((r) => r.tiedTop) ? rows[0].p.id : '';
@@ -349,9 +384,9 @@
       add(end?.champion?.p.id === p.id, 'cup', 'Şampiyon', 'Ligi birinci bitirdi');
       add(a.streak >= 3, 'fire', 'Alev aldı', `${a.streak} maçtır kazanıyor`);
       add(a.played.length >= 3 && a.played.every((m) => m.winnerId === p.id), 'shield', 'Yenilmez', `${a.played.length} maçta hiç kaybetmedi`);
-      add(a.methods.get('İlk Kan') === top.kan, 'drop', 'İlk kan canavarı', `${top.kan} maçı ilk kanla aldı`);
-      add(a.methods.get('İlk Kule') === top.kule, 'tower', 'Kule yıkıcı', `${top.kule} maçı ilk kuleyle aldı`);
-      add(a.methods.get('100 Minyon') === top.cs, 'coin', 'Minyon çiftçisi', `${top.cs} maçı 100 minyonla aldı`);
+      add(a.methods.get('İlk Kan') === top.kan, 'drop', 'İlk kan canavarı', `${top.kan} oyunu ilk kanla aldı`);
+      add(a.methods.get('İlk Kule') === top.kule, 'tower', 'Kule yıkıcı', `${top.kule} oyunu ilk kuleyle aldı`);
+      add(a.methods.get('100 Minyon') === top.cs, 'coin', 'Minyon çiftçisi', `${top.cs} oyunu 100 minyonla aldı`);
       add(a.clean > 0, 'broom', 'Süpürge', `${a.clean} maçta rakibine hiç oyun vermedi`);
       add(leader && leader !== p.id && a.rivals.get(leader)?.w > 0, 'target', 'Dev avcısı', `Lider ${player(leader)?.name} karşısında kazandı`);
       add(a.picked.size >= 3, 'masks', 'Bukalemun', `${a.picked.size} farklı şampiyonla oynadı`);
@@ -409,7 +444,7 @@
               return `<li>${avatar(v.p)}${plink(v.p)}${n ? `<span class="bar" aria-hidden="true"><i style="width:${(v.w / n) * 100}%"></i></span><b aria-label="${v.w} galibiyet, ${v.l} mağlubiyet">${v.w} - ${v.l}</b>` : '<small>Oynamadılar</small>'}</li>`;
             }).join('')}</ul></section>
           <section><h2>Şampiyonları</h2>${champList.length
-            ? `<ul class="rivals">${champList.slice(0, 6).map((c) => `<li><span class="avatar" aria-hidden="true">${champImg(c.name, 'icon')}</span><span>${esc(c.name)}</span><small>${c.n} maç, ${c.w} galibiyet</small></li>`).join('')}</ul>`
+            ? `<ul class="rivals">${champList.slice(0, 6).map((c) => `<li><span class="avatar" aria-hidden="true">${champImg(c.name, 'icon')}</span><span>${esc(c.name)}</span><small>${c.n} oyun, ${c.w} galibiyet</small></li>`).join('')}</ul>`
             : empty('Henüz maç oynamadı.')}
             ${methods.length ? `<h2 class="gap">Nasıl kazanıyor</h2><ul class="rivals plain">${methods.map(([k, n]) => `<li><span>${esc(k)}</span><b>${n}</b></li>`).join('')}</ul>` : ''}</section>
         </div>
@@ -485,7 +520,7 @@
       champs2.set(key, t);
     }));
     const methods = new Map();
-    done.forEach((m) => m.method && methods.set(m.method, (methods.get(m.method) || 0) + 1));
+    done.forEach((m) => m.games.forEach((g) => g.win && g.method && methods.set(g.method, (methods.get(g.method) || 0) + 1)));
 
     const record = (label, get, show, min = 1) => {
       const top = Math.max(...info.map(get));
@@ -498,9 +533,9 @@
       record('En uzun galibiyet serisi', ({ a }) => a.best, (n) => `${n} maç`, 2),
       record('En iyi averaj', ({ r }) => r.diff, (n) => `+${n}`),
       record('Rakibe oyun vermeden en çok kazanan', ({ a }) => a.clean, (n) => `${n} maç`),
-      record('En çok ilk kan', wins('İlk Kan'), (n) => `${n} maç`),
-      record('En çok ilk kule', wins('İlk Kule'), (n) => `${n} maç`),
-      record('En çok 100 minyon', wins('100 Minyon'), (n) => `${n} maç`),
+      record('En çok ilk kan', wins('İlk Kan'), (n) => `${n} oyun`),
+      record('En çok ilk kule', wins('İlk Kule'), (n) => `${n} oyun`),
+      record('En çok 100 minyon', wins('100 Minyon'), (n) => `${n} oyun`),
       record('En çok farklı şampiyon oynayan', ({ a }) => a.champs.size, (n) => `${n} şampiyon`, 2),
       record('En uzun mağlubiyet serisi', ({ a, p }) => {
         let run = 0; let worst = 0;
@@ -523,7 +558,7 @@
           <section><h2>En çok oynanan şampiyonlar</h2>${top.length
             ? `<ul class="rivals">${top.map((c) => `<li><span class="avatar" aria-hidden="true">${champImg(c.name, 'icon')}</span><span>${esc(c.name)}</span><small>${c.n} kez, %${Math.round((c.w / c.n) * 100)} kazanma</small></li>`).join('')}</ul>`
             : empty('Şampiyon bilgisi girilmemiş.')}</section>
-          <section><h2>Maçlar nasıl bitiyor</h2>${methods.size
+          <section><h2>Oyunlar nasıl bitiyor</h2>${methods.size
             ? `<ul class="rivals plain">${[...methods].sort((a, b) => b[1] - a[1]).map(([k, n]) => `<li><span>${esc(k)}</span><b>${n}</b></li>`).join('')}</ul>`
             : empty('Kazanma şekli girilen maç yok.')}</section>
         </div>
@@ -794,6 +829,10 @@
       hiss(o, t + 0.6, 2500, 300, 0.9, 0.7);
       [196, 294, 392, 587].forEach((f) => tone(o, t + 0.6, f, f, 1.6, 0.1, 'sawtooth', 0.04));
     },
+    alert: (t, o) => {
+      hiss(o, t, 400, 3500, 0.45, 0.4, 0.38);
+      [0.45, 0.7].forEach((d) => { tone(o, t + d, 110, 45, 0.5, 0.9); [330, 494].forEach((f) => tone(o, t + d, f, f, 0.35, 0.12, 'sawtooth', 0.02)); });
+    },
     tick: (t, o) => tone(o, t, 1250, 1000, 0.07, 0.35, 'square'),
     gong: (t, o) => [98, 147, 233, 311, 417].forEach((f, i) => tone(o, t, f, f * 0.985, 3 - i * 0.4, 0.4 / (i + 1))),
     result: (t, o) => [[0, 587], [0.13, 784], [0.26, 1175]].forEach(([d, f]) => tone(o, t + d, f, f, 0.45, 0.28, 'triangle')),
@@ -830,6 +869,14 @@
   }
 
   /* ---------- VS ekranı ---------- */
+  // Oynanan her maç: kim aldı, hangi şampiyonlarla, nasıl.
+  function gamesHtml(m) {
+    const list = m.games.map((g, i) => ({ ...g, n: i + 1 })).filter((g) => g.win);
+    if (!list.length) return '';
+    const face = (name, lost) => (name ? `<span class="avatar ${lost ? 'lost' : ''}" title="${esc(name)}">${champImg(name, 'icon')}</span>` : '');
+    return `<ul class="vs-games">${list.map((g) => `<li>${face(g.p1Champ, g.win === 2)}<span><b>${g.n}. maç</b>${esc(player(g.win === 1 ? m.p1Id : m.p2Id).name)}${g.method ? `, ${esc(g.method)}` : ''}</span>${face(g.p2Champ, g.win === 1)}</li>`).join('')}</ul>`;
+  }
+
   let vsRun = 0;
   function vsHtml(m, show) {
     const p1 = player(m.p1Id);
@@ -858,10 +905,11 @@
           <div class="duel-top">${live ? '<span class="live-tag">CANLI</span>' : ''}<h2>${m.round}. hafta</h2>${when ? `<p>${when}</p>` : ''}${!done && !live && time(m) > Date.now() ? `<div class="count" data-at="${time(m)}"></div>` : ''}</div>
           <div>
             <div class="duel-names">${side(p1, m.p1Champ)}${side(p2, m.p2Champ)}</div>
+            ${gamesHtml(m)}
             <p class="vs-face">${face.w + face.l ? `Aralarındaki maçlar <b>${face.w} - ${face.l}</b>` : 'İlk kez karşılaşıyorlar'}</p>
           </div>
         </div>
-        <div class="duel-vs ${scored ? 'has-score' : ''}"><b>${scored ? liveScore(m) : 'VS'}</b>${CIRCLE}${done ? `<small>${esc(player(m.winnerId).name)} kazandı${m.method ? `<br>${esc(m.method)}` : ''}</small>` : ''}</div>
+        <div class="duel-vs ${scored ? 'has-score' : ''}"><b>${scored ? liveScore(m) : 'VS'}</b>${CIRCLE}${done ? `<small>${esc(player(m.winnerId).name)} kazandı</small>` : ''}</div>
       </div>`;
   }
   const vsArt = (m) => Promise.all([m.p1Champ || player(m.p1Id).main, m.p2Champ || player(m.p2Id).main].map((main) => preload({ main }, 'centered')));
@@ -1019,6 +1067,18 @@
   }
 
   /* ---------- Site görünümü ---------- */
+  // Biten karşılaşmanın satırı aşağı açılır: her maçın şampiyonları ve kazananı.
+  const openRows = new Set();
+  function rowGames(m) {
+    const n = (m.p1Score || 0) + (m.p2Score || 0);
+    const side = (g, id, champ, cls, no) => {
+      const p = player(id);
+      const res = !g.win ? '' : g.win === no ? 'won' : 'lost';
+      return `<div class="side ${cls} ${res}">${champ ? avatar(p, champ) : ''}<span><b>${esc(champ || p.name)}</b><small>${res === 'won' ? `${esc(p.name)} kazandı` : champ ? esc(p.name) : ''}</small></span></div>`;
+    };
+    return `<div class="match-games"><div><ul>${m.games.slice(0, Math.min(3, n)).map((g, i) => `<li class="match-row">
+      ${side(g, m.p1Id, g.p1Champ, 'p1', 1)}<div class="mid-game">${i + 1}. maç<small>${g.win ? esc(g.method) : 'Kazanan girilmedi'}</small></div>${side(g, m.p2Id, g.p2Champ, 'p2', 2)}</li>`).join('')}</ul></div></div>`;
+  }
   function matchHtml(m, i = 0) {
     const p1 = player(m.p1Id);
     const p2 = player(m.p2Id);
@@ -1027,17 +1087,17 @@
     const side = (p, champ, cls) => `
       <div class="side ${cls} ${done ? (m.winnerId === p.id ? 'won' : 'lost') : ''}">
         ${avatar(p, champ)}
-        <span><b>${plink(p)}</b><small>${done && m.winnerId === p.id ? 'Kazandı' : esc(champ || p.main)}</small></span>
+        <span><b>${plink(p)}</b><small>${esc([done && m.winnerId === p.id ? 'Kazandı' : '', champ || p.main].filter(Boolean).join(', '))}</small></span>
       </div>`;
     const sub = !m.date ? '' : done ? fmt(m, { day: 'numeric', month: 'short' }) : `${fmt(m, { day: 'numeric', month: 'short' })}<br>${fmt(m, { hour: '2-digit', minute: '2-digit' })}`;
     return `
-      <article class="match stagger ${isLive(m) ? 'live' : ''}" data-vs="${esc(m.id)}" style="--i:${Math.min(i, 12)}">
+      <article class="match stagger ${isLive(m) ? 'live' : ''} ${scored ? 'has-games' : ''} ${openRows.has(m.id) ? 'open' : ''}" data-vs="${esc(m.id)}" style="--i:${Math.min(i, 12)}">
         <div class="match-row">
           ${side(p1, m.p1Champ, 'p1')}
-          <button type="button" class="mid" title="VS ekranını aç"><span class="sr">${esc(p1.name)} ve ${esc(p2.name)} VS ekranını aç: </span>${isLive(m) ? `${liveScore(m)}<small>Canlı</small>` : `${scored ? `${m.p1Score} - ${m.p2Score}` : done ? 'Bitti' : 'VS'}${sub ? `<small>${sub}</small>` : ''}`}</button>
+          <button type="button" class="mid" title="VS ekranını aç"><span class="sr">${esc(p1.name)} ve ${esc(p2.name)} VS ekranını aç: </span>${isLive(m) ? `${liveScore(m)}<small>Canlı</small>` : `${scored ? `${m.p1Score} - ${m.p2Score}` : done ? 'Bitti' : 'VS'}${sub ? `<small>${sub}</small>` : ''}`}${scored ? '<svg class="chev" viewBox="0 0 12 8" aria-hidden="true"><path d="M2 2l4 4 4-4" /></svg>' : ''}</button>
           ${side(p2, m.p2Champ, 'p2')}
         </div>
-        ${done && m.method ? `<div class="match-note">${esc(m.method)}</div>` : ''}
+        ${scored ? rowGames(m) : ''}
       </article>`;
   }
 
@@ -1063,6 +1123,7 @@
   function tableHtml(rows, compact) {
     if (!rows.length) return empty('Henüz oyuncu eklenmedi.');
     const started = rows.some((r) => r.points || r.wins || r.losses);
+    const flames = started && !rows.some((r) => r.tiedTop) ? `<span class="flames" aria-hidden="true">${'<i></i>'.repeat(48)}</span>` : '';
     return `<div class="table-scroll"><table class="table ${compact ? 'compact' : ''}">
       <thead><tr>
         <th scope="col">Sıra</th><th scope="col" class="left">Oyuncu</th><th scope="col" class="wide"><abbr title="Oynanan">O</abbr></th>
@@ -1073,8 +1134,8 @@
       <tbody>${rows.map((r, i) => {
         const played = r.wins + r.losses;
         const form = r.form.slice(-5).map((f) => `<i class="${f === 'G' ? 'w' : 'l'}" title="${f === 'G' ? 'Galibiyet' : 'Mağlubiyet'}">${f}</i>`).join('');
-        return `<tr class="stagger ${i === 0 && started ? 'first' : ''}" style="--i:${i}">
-          <td class="rank">${i + 1}</td>
+        return `<tr class="stagger ${i === 0 && started ? 'first' : ''}" data-pid="${esc(r.p.id)}" style="--i:${i}">
+          <td class="rank">${i ? '' : flames}${i + 1}</td>
           <td class="left"><div class="who">${avatar(r.p)}<span><b>${plink(r.p)}</b>${compact ? '' : `<small>${esc(r.p.riotId)}</small>`}</span></div></td>
           <td class="wide">${played}</td><td>${r.wins}</td><td>${r.losses}</td>${compact ? '' : `<td class="wide">${r.gw}-${r.gl}</td>`}<td>${r.diff > 0 ? '+' : ''}${r.diff}</td>
           ${compact ? '' : `<td class="wide">${played > 0 ? `%${Math.round((r.wins / played) * 100)}` : '–'}</td><td class="wide"><span class="form">${form || '–'}</span></td>`}
@@ -1093,6 +1154,31 @@
       <ul>${rows.map((r) => `<li>${avatar(r.p)}<b>${plink(r.p)}</b><div>${r.log.map((g) => `<span class="${g.gap > 0 ? 'plus' : 'minus'}">${esc(g.rival.name)} ${g.text} <strong>${signed(g.gap)}</strong></span>`).join('') || '<small>Henüz maçı yok</small>'}</div><em>${signed(r.diff)}</em></li>`).join('')}</ul></section>`;
   }
 
+  // Sıralama değişince satırlar eski yerinden yenisine kayar. Tablo o an ekranda değilse
+  // (panel açık, başka sayfa, aşağıda kalmış) hareket, tablo görününce oynar.
+  const seenOrder = {};
+  function slideTables() {
+    ['homeStandings', 'standings'].forEach((id) => {
+      const trs = [...$(id).querySelectorAll('tr[data-pid]')];
+      const now = trs.map((tr) => tr.dataset.pid);
+      const old = seenOrder[id];
+      if (!old) { seenOrder[id] = now; return; }
+      if (old.join() === now.join()) return;
+      const box = $(id).getBoundingClientRect();
+      if (document.hidden || document.querySelector('dialog[open]') || !box.height || box.top > innerHeight - 160 || box.bottom < 80) return;
+      seenOrder[id] = now;
+      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const tops = trs.map((tr) => tr.offsetTop);
+      trs.forEach((tr, i) => {
+        const from = old.indexOf(tr.dataset.pid);
+        if (from === i) return;
+        const start = from < 0 ? tops[trs.length - 1] + tr.offsetHeight : tops[from] ?? tops[trs.length - 1] + tr.offsetHeight;
+        tr.classList.add(from < 0 || from > i ? 'went-up' : 'went-down');
+        if (!still) tr.animate([{ transform: `translateY(${start - tops[i]}px)` }, { transform: 'none' }], { duration: 1100, delay: 250, fill: 'backwards', easing: 'cubic-bezier(0.65, 0, 0.2, 1)' });
+      });
+    });
+  }
+
   function renderBanner(rows) {
     if (offline) {
       $('banner').innerHTML = '<div class="banner-solo"><div class="wrap"><h1>Veriler alınamadı</h1><p>Sunucuya ulaşılamıyor. Bağlantı gelince sayfa kendiliğinden güncellenir.</p></div></div>';
@@ -1100,7 +1186,8 @@
     }
     const m = featured();
     if (!m) {
-      const end = rows.length ? seasonEnd(rows) : null;
+      const end = rows.length ? publicEnd(rows) : null;
+      const waiting = !end && rows.length && seasonEnd(rows);
       if (end?.champion) {
         const c = end.champion;
         $('banner').innerHTML = `<div class="champ-banner" style="--c:${c.p.color}">${champImg(c.p.main, 'splash')}<div class="wrap">
@@ -1110,7 +1197,8 @@
       } else {
         $('banner').innerHTML = `<div class="banner-solo"><div class="wrap">${end
           ? `<h1>Zirvede eşitlik</h1><p>${end.tied.map((r) => esc(r.p.name)).join(' ve ')} her şeyde eşit. Şampiyonu ek maç belirleyecek.</p>`
-          : `<h1>${esc(state.settings.title)}</h1><p>Fikstür hazırlanıyor, ilk maç yakında burada.</p>`}</div></div>`;
+          : waiting ? '<h1>Bütün maçlar oynandı</h1><p>Sezonun sonucu yakında burada açıklanacak.</p>'
+            : `<h1>${esc(state.settings.title)}</h1><p>Fikstür hazırlanıyor, ilk maç yakında burada.</p>`}</div></div>`;
       }
       return;
     }
@@ -1251,8 +1339,9 @@
     });
   }
 
+  const confettiHtml = () => `<div class="confetti" aria-hidden="true">${Array.from({ length: 70 }, () => `<i style="left:${Math.random() * 100}%;--d:${(Math.random() * 4).toFixed(2)}s;--t:${(3 + Math.random() * 3).toFixed(2)}s;--r:${Math.round(Math.random() * 900 - 450)}deg;--x:${Math.round(Math.random() * 16 - 8)}vw"></i>`).join('')}</div>`;
   function playChampion() {
-    const end = seasonEnd();
+    const end = publicEnd();
     if (!end?.champion) return undefined;
     const podium = end.rows.slice(0, 3).map((r, i) => ({ ...r, place: i + 1 })).reverse();
     return runShow('Şampiyon kutlaması', podium.length, 2600, async ({ scene, wait, mark }) => {
@@ -1269,8 +1358,7 @@
           play('enter');
           await wait(2600);
         } else {
-          const confetti = Array.from({ length: 70 }, () => `<i style="left:${Math.random() * 100}%;--d:${(Math.random() * 4).toFixed(2)}s;--t:${(3 + Math.random() * 3).toFixed(2)}s;--r:${Math.round(Math.random() * 900 - 450)}deg;--x:${Math.round(Math.random() * 16 - 8)}vw"></i>`).join('');
-          scene(`${champImg(r.p.main, artKind())}<div class="confetti" aria-hidden="true">${confetti}</div>
+          scene(`${champImg(r.p.main, artKind())}${confettiHtml()}
             <div class="crown">${icon('cup')}<p>${esc(state.settings.season)} şampiyonu</p><h2>${esc(r.p.name)}</h2>${UNDERLINE}<p>${r.points} puan, ${r.wins} galibiyet, ${r.losses} mağlubiyet</p></div>`, 'champion');
           $('introClose').textContent = 'Siteye gir';
           play('champion');
@@ -1325,10 +1413,77 @@
     } catch { return false; }
   }
   function announce(m) {
-    if (!firstLook(m)) return;
+    if (!firstLook(m) || Date.now() - m.startedAt > 10 * 6e4) return; // çok geç gelene eski tanıtım gösterilmez
     if ($('vsDialog').open) $('vsDialog').close();
     if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.querySelector('dialog[open]')) toast(`Maç başladı: ${player(m.p1Id).name} - ${player(m.p2Id).name}`);
     else playMatch(m);
+  }
+
+  /* ---------- Maç sonu ekranı ---------- */
+  function playWinner(m) {
+    const rows = table();
+    const at = rows.findIndex((r) => r.p.id === m.winnerId);
+    const w = rows[at];
+    const first = m.p1Id === m.winnerId;
+    const rival = player(first ? m.p2Id : m.p1Id);
+    const main = (first ? m.p1Champ : m.p2Champ) || w.p.main;
+    const [hi, lo] = [Math.max(m.p1Score, m.p2Score), Math.min(m.p1Score, m.p2Score)];
+    return runShow('Maç sonucu', 2, 4400, async ({ scene, wait, mark }) => {
+      const ready = preload({ main });
+      await vsArt(m);
+      await wait(0);
+      scene(vsHtml(m), 'versus result');
+      play('vs');
+      mark(0);
+      await wait(4400);
+      await ready;
+      await wait(0);
+      scene(`${champImg(main, artKind())}${confettiHtml()}
+        <div class="crown won"><p>${hi}-${lo} kazandı</p><h2>${esc(w.p.name)}</h2>${UNDERLINE}<p>Rakibi ${esc(rival.name)}, averaj ${signed(hi - lo)}</p><p>Şimdi ${at + 1}. sırada, ${w.points} puan</p></div>`, 'champion');
+      play('finale');
+      mark(1);
+      $('introClose').textContent = 'Siteye gir';
+      await wait(1500);
+      play('player', w.p);
+      await wait(6500);
+    });
+  }
+  async function showWinner(m) {
+    if ($('vsDialog').open) $('vsDialog').close();
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.querySelector('dialog[open]')) {
+      play('result');
+      toast(`${player(m.winnerId).name} maçı ${Math.max(m.p1Score, m.p2Score)}-${Math.min(m.p1Score, m.p2Score)} kazandı.`);
+      return;
+    }
+    await playWinner(m);
+    autoShow(); // son maçsa şampiyon kutlaması gelir
+  }
+
+  /* ---------- Maç sayısı ve son oyun uyarısı ---------- */
+  let sweepTimer;
+  function sweep(m) {
+    const [a, b] = [m.p1Score || 0, m.p2Score || 0];
+    if (a + b < 1 || $('intro').open) return;
+    const ahead = player(a > b ? m.p1Id : m.p2Id).name;
+    const box = $('sweep');
+    if (box.matches(':popover-open')) box.hidePopover();
+    box.innerHTML = `<div class="sweep-band"><strong>${a === b ? 'Son oyun' : 'Maç sayısı'}</strong><span>${a === b ? `Skor 1 - 1, bunu alan kazanır` : `${esc(ahead)} bir oyun daha alırsa kazanıyor`}</span></div>`;
+    box.showPopover();
+    play('alert');
+    clearTimeout(sweepTimer);
+    sweepTimer = setTimeout(() => { if (box.matches(':popover-open')) box.hidePopover(); }, 3400);
+  }
+
+  const CHAMP_KEY = 'analiz_masasi_kutlama';
+  const champMark = (c) => `${state.settings.season}|${c.p.id}`;
+  // Moderatör sezon bitişini yayınladığı an, hangi sayfada olursa olsun açık ekranlarda oynar.
+  function celebrate() {
+    const champ = publicEnd()?.champion;
+    if (!champ) return;
+    if ($('vsDialog').open) $('vsDialog').close();
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.querySelector('dialog[open]')) { toast(`Sezon bitti, şampiyon ${champ.p.name}!`); return; }
+    try { sessionStorage.setItem(CHAMP_KEY, champMark(champ)); } catch { /* depolama kapalı */ }
+    playChampion();
   }
 
   // Her ziyarette bir kez, sadece ana sayfada kendiliğinden oynar.
@@ -1336,10 +1491,10 @@
     if ($('page-ana').hidden || offline || document.querySelector('dialog[open]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const live = state.matches.find((m) => isLive(m) && Math.abs(Date.now() - m.startedAt) < 10 * 6e4);
     if (live && firstLook(live)) { playMatch(live); return; }
-    const champ = seasonEnd()?.champion;
-    const key = champ ? 'analiz_masasi_kutlama' : 'analiz_masasi_intro';
+    const champ = publicEnd()?.champion;
+    const key = champ ? CHAMP_KEY : 'analiz_masasi_intro';
     if (!champ && !preseason()) return;
-    const mark = champ ? `${state.settings.season}|${champ.p.id}` : '1';
+    const mark = champ ? champMark(champ) : '1';
     try {
       if (sessionStorage.getItem(key) === mark) return;
       sessionStorage.setItem(key, mark);
@@ -1353,7 +1508,7 @@
     const { event, season } = state.settings;
     const done = finished();
     const out = [];
-    const end = seasonEnd(rows);
+    const end = publicEnd(rows);
     const next = featured();
     const tied = rows.filter((r) => r.tiedTop);
     if (end?.champion) out.push(`${season || 'Ligin'} şampiyonu ${end.champion.p.name}`);
@@ -1454,7 +1609,7 @@
     $('standings').innerHTML = tableHtml(rows) + diffHtml(rows);
     $('playersHint').textContent = `${players.length} kişi masada`;
     $('players').innerHTML = rows.map((r, i) => `
-      <a class="player stagger" href="${profileUrl(r.p)}" style="--c:${r.p.color};--i:${i}">
+      <a class="player stagger ${i === 0 && r.points > 0 && !rows.some((x) => x.tiedTop) ? 'leader' : ''}" href="${profileUrl(r.p)}" style="--c:${r.p.color};--i:${i}">
         ${champImg(r.p.main, 'loading')}
         <div class="player-info">
           <h2>${esc(r.p.name)}</h2>
@@ -1464,16 +1619,40 @@
           ${badges.get(r.p.id).length ? `<p class="badge-row">${badges.get(r.p.id).slice(0, 3).map(badgeHtml).join('')}</p>` : ''}
         </div>
       </a>`).join('') || empty('Henüz oyuncu eklenmedi.');
+    slideTables();
   }
 
   /* ---------- Panel ---------- */
   const statusText = (m) => (m.winnerId ? `Kazanan: ${esc(player(m.winnerId).name)}, ${m.p1Score === null || m.p2Score === null ? 'skor yazılmadı, averaja sayılmaz' : `${m.p1Score} - ${m.p2Score}`}`
-    : isLive(m) ? `Canlı, skor ${liveScore(m)}` : 'Sonuç bekleniyor');
+    : isLive(m) ? `Canlı, skor ${liveScore(m)}` : m.p1Score || m.p2Score ? `Skor ${liveScore(m)}, sıradaki maçın kazananını seç` : 'Sonuç bekleniyor');
   const RESULTS = ['2-0', '2-1', '1-2', '0-2']; // 3 oyun üzerinden, 2 alan kazanır
   function setScore(m, a, b) {
     m.p1Score = a;
     m.p2Score = b;
     m.winnerId = a === 2 ? m.p1Id : b === 2 ? m.p2Id : null;
+  }
+  const setWins = (m, wins) => m.games.forEach((g, i) => { g.win = wins[i]; });
+  // Tek bir maçın kazananını değiştirir, toplam skoru buna göre yeniden hesaplar.
+  function pickGame(m, i, side) {
+    const w = m.games.map((g) => g.win);
+    if (w.filter(Boolean).length < (m.p1Score || 0) + (m.p2Score || 0)) {
+      // Skor belli ama sıra belli değil: ilk iki maçı farklı kişiler almıştır.
+      if (i === 2) w[2] = side; else { w[i] = side; w[1 - i] = 3 - side; }
+      setWins(m, w);
+      if (w[2]) setScore(m, w[2] === 1 ? 2 : 1, w[2] === 1 ? 1 : 2);
+      return true;
+    }
+    if (w.slice(0, i).includes(0)) { toast(`Önce ${w.indexOf(0) + 1}. maçın kazananını seç.`); return false; }
+    const off = w[i] === side;
+    w[i] = off ? 0 : side;
+    const n = [0, 0, 0];
+    w.forEach((x, k) => {
+      if (n[1] === 2 || n[2] === 2 || (off && k > i)) w[k] = 0;
+      else if (x) n[x] += 1;
+    });
+    setWins(m, w);
+    if (n[1] + n[2]) setScore(m, n[1], n[2]); else { setScore(m, null, null); }
+    return true;
   }
 
   // Tarihi olan ve henüz oynanmamış maçlar kaydırılabilir. Hafta 0: bütün fikstür.
@@ -1502,7 +1681,16 @@
       const live = isLive(m);
       const res = (r) => `<button type="button" class="pick" data-res="${r}" aria-pressed="${Boolean(m.winnerId) && r === `${m.p1Score}-${m.p2Score}`}" aria-label="${esc(a.name)} ${r} ${esc(b.name)}">${r}</button>`;
       const won = (p, i) => `<button type="button" class="btn btn-main" data-game="${i}">Bu oyunu ${esc(p.name)} aldı</button>`;
-      const champ = (f, p) => `<label class="field"><span>${esc(p.name)} şampiyonu</span><input type="text" class="input" data-field="${f}" value="${esc(m[f])}" list="championList" maxlength="24" /></label>`;
+      const game = (g, i) => {
+        const win = (p, side) => `<button type="button" class="pick" data-win="${side}" aria-pressed="${g.win === side}">${esc(p.name)}</button>`;
+        const champ = (f, p) => `<label class="field"><span>${esc(p.name)} şampiyonu</span><input type="text" class="input" data-game-field="${f}" value="${esc(g[f])}" list="championList" maxlength="24" /></label>`;
+        return `<fieldset class="game" data-i="${i}"><legend>${i + 1}. maç sonucu</legend>
+          <div class="game-win"><span>Kazanan</span>${win(a, 1)}${win(b, 2)}</div>
+          <div class="am-extra">${champ('p1Champ', a)}${champ('p2Champ', b)}
+            <label class="field"><span>Kazanma şekli</span><select class="input" data-game-field="method">${METHODS.map((x) => `<option value="${x}" ${x === g.method ? 'selected' : ''}>${x || 'Belirtilmedi'}</option>`).join('')}</select></label>
+          </div></fieldset>`;
+      };
+      const third = m.games[2].win || m.games[2].p1Champ || m.games[2].p2Champ || (m.p1Score || 0) + (m.p2Score || 0) >= 2 && m.p1Score && m.p2Score;
       const head = m.round === week ? '' : weekHead(m.round);
       week = m.round;
       return `${head}<div class="am" data-id="${esc(m.id)}">
@@ -1513,10 +1701,8 @@
           <label class="field"><span>Hafta</span><input type="number" min="1" class="input" data-field="round" value="${m.round}" /></label>
           <label class="field"><span>Tarih ve saat</span><input type="datetime-local" class="input" data-field="date" value="${esc(m.date)}" /></label>
         </div>
-        <details ${open.has(m.id) ? 'open' : ''}><summary>Kazanma şekli ve şampiyonlar</summary>
-          <div class="am-extra">${champ('p1Champ', a)}${champ('p2Champ', b)}
-            <label class="field"><span>Kazanma şekli</span><select class="input" data-field="method">${METHODS.map((x) => `<option value="${x}" ${x === m.method ? 'selected' : ''}>${x || 'Belirtilmedi'}</option>`).join('')}</select></label>
-          </div>
+        <details ${open.has(m.id) || live ? 'open' : ''}><summary>Maç maç sonuç, şampiyon ve kazanma şekli</summary>
+          ${m.games.slice(0, third ? 3 : 2).map(game).join('')}
         </details>
         <div class="am-foot">
           ${m.winnerId ? '' : `<button type="button" class="btn ${live ? 'btn-quiet' : 'btn-main'}" data-act="start">${live ? 'Başlatmayı geri al' : 'Maçı başlat'}</button>`}
@@ -1537,7 +1723,21 @@
       : empty('Önce oyuncu ekle.');
   }
 
+  function renderSeasonNotice() {
+    const end = seasonEnd();
+    const over = state.settings.seasonOver;
+    $('seasonNotice').hidden = !end;
+    if (!end) return;
+    const c = end.champion;
+    $('seasonNotice').innerHTML = !c
+      ? `<div><h3>Bütün maçlar bitti, zirvede eşitlik var</h3><p>${end.tied.map((r) => esc(r.p.name)).join(' ve ')} her şeyde eşit. "Maç ekle" bölümünden aralarına bir maç ekle, sonra sezon bitişini yayınlayabilirsin.</p></div>`
+      : over
+        ? `<div><h3>Sezon bitişi yayında</h3><p>Şampiyon ${esc(c.p.name)}, siteye giren herkes görüyor. Yeni sezona Ayarlar bölümünden geçebilirsin.</p></div><button type="button" class="btn btn-quiet" data-over="0">Yayından kaldır</button>`
+        : `<div><h3>Sezon bitti</h3><p>Birinci ${esc(c.p.name)}, ${c.points} puan, averaj ${signed(c.diff)}. Sen yayınlayana kadar sitede şampiyon açıklanmaz.</p></div><button type="button" class="btn btn-main" data-over="1">Sezon bitişini yayınla</button>`;
+  }
+
   function renderAdmin() {
+    renderSeasonNotice();
     renderAdminMatches();
     renderAdminPoints();
     $('adminPlayerCount').textContent = `${state.players.length} oyuncu`;
@@ -1618,12 +1818,14 @@
       if (!confirm('Maç başlamamış sayılsın mı? Girilen canlı skor da silinir.')) return;
       m.startedAt = 0;
       setScore(m, null, null);
+      setWins(m, [0, 0, 0]);
       commit('Maç başlatması geri alındı.');
       return;
     }
     if (!confirm(`${player(m.p1Id).name} - ${player(m.p2Id).name} maçı başlasın mı? Sitesi açık olan herkeste tanıtım oynar.`)) return;
     m.startedAt = Date.now();
     setScore(m, null, null);
+    setWins(m, [0, 0, 0]);
     save();
     renderSite();
     renderAdmin();
@@ -1693,6 +1895,7 @@
     if (name === 'karsilastir') label = 'Karşılaştır';
     document.title = page.id === 'page-ana' ? `${state.settings.title} | LoL 1v1` : `${label} | ${state.settings.title}`;
     window.scrollTo(0, 0);
+    slideTables();
   }
 
   function bind() {
@@ -1701,6 +1904,7 @@
     const sync = async () => {
       if (document.hidden || dirty || saving) return;
       try {
+        const wasOver = Boolean(publicEnd());
         const before = new Map(pending().map((m) => [m.id, m]));
         if (await pull()) {
           renderSite();
@@ -1710,12 +1914,14 @@
             const started = state.matches.find((m) => isLive(m) && before.has(m.id) && before.get(m.id).startedAt !== m.startedAt);
             const scored = state.matches.find((m) => isLive(m) && before.get(m.id)?.startedAt === m.startedAt && liveScore(before.get(m.id)) !== liveScore(m));
             if (started) { announce(started); return; }
+            if (!wasOver && !offline && publicEnd()) { celebrate(); return; }
+            if (fresh.length === 1 && fresh[0].startedAt) { showWinner(fresh[0]); return; }
             if (fresh.length) {
               play('result');
               toast(fresh.length > 1 ? `${fresh.length} yeni sonuç geldi.` : `Yeni sonuç: ${player(fresh[0].winnerId).name} kazandı.`);
             } else if (scored) {
-              play('result');
               toast(`Canlı skor: ${player(scored.p1Id).name} ${liveScore(scored)} ${player(scored.p2Id).name}`);
+              sweep(scored);
             }
             autoShow();
           }
@@ -1727,7 +1933,7 @@
       const m = featured();
       const left = m ? time(m) - Date.now() : NaN;
       const soon = m && (isLive(m) || (left < 10 * 6e4 && left > -3 * 36e5));
-      setTimeout(async () => { await sync(); nextSync(); }, soon ? 5000 : 30000);
+      setTimeout(async () => { await sync(); nextSync(); }, soon ? 3000 : 10000);
     };
     nextSync();
     document.addEventListener('visibilitychange', sync);
@@ -1744,9 +1950,16 @@
     $('playerFilter').addEventListener('change', (e) => { playerFilter = e.target.value; renderFixtures(); });
 
     $('banner').addEventListener('click', (e) => { if (e.target.closest('#playIntroBtn')) playIntro(); if (e.target.closest('#playChampBtn')) playChampion(); if (e.target.closest('#playMatchBtn')) playMatch(featured()); });
+    window.addEventListener('scroll', slideTables, { passive: true });
+    document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', slideTables));
     $('intro').addEventListener('click', (e) => { if (e.target.closest('a')) $('intro').close(); });
     document.querySelector('main').addEventListener('click', (e) => {
-      const box = !e.target.closest('a') && e.target.closest('[data-vs]');
+      const box = e.target.closest('a') ? null : e.target.closest('[data-vs]');
+      if (box?.matches('.has-games') && !e.target.closest('.mid')) {
+        const on = box.classList.toggle('open');
+        if (on) openRows.add(box.dataset.vs); else openRows.delete(box.dataset.vs);
+        return;
+      }
       if (box) openVs(state.matches.find((m) => m.id === box.dataset.vs));
     });
     $('vsDialog').addEventListener('click', (e) => { if (e.target.closest('a')) $('vsDialog').close(); });
@@ -1843,18 +2056,39 @@
       const m = matchOf(e);
       const b = e.target.closest('button');
       if (!m || !b) return;
-      const saved = () => commit(m.winnerId ? `${player(m.winnerId).name} maçı ${Math.max(m.p1Score, m.p2Score)}-${Math.min(m.p1Score, m.p2Score)} kazandı.` : `Skor ${liveScore(m)}.`);
+      const wasLive = isLive(m);
+      const was = liveScore(m);
+      const saved = async () => {
+        commit(m.winnerId ? `${player(m.winnerId).name} maçı ${Math.max(m.p1Score, m.p2Score)}-${Math.min(m.p1Score, m.p2Score)} kazandı.` : `Skor ${liveScore(m)}.`);
+        if (!wasLive || was === liveScore(m)) return;
+        if (!m.winnerId) { sweep(m); return; }
+        if (!(await saving)) return;
+        $('adminDialog').close();
+        await showWinner(m);
+        if (seasonEnd()) toast('Bütün maçlar bitti. Sezon bitişini moderatör panelinden yayınlayabilirsin.');
+      };
       if (b.dataset.res) {
         if (b.getAttribute('aria-pressed') === 'true') {
           setScore(m, null, null);
+          setWins(m, [0, 0, 0]);
           m.startedAt = 0;
           commit('Sonuç geri alındı.');
-        } else { setScore(m, ...b.dataset.res.split('-').map(Number)); saved(); }
+        } else {
+          const [x, y] = b.dataset.res.split('-').map(Number);
+          setScore(m, x, y);
+          setWins(m, winsFor(x, y));
+          saved();
+        }
+      } else if (b.dataset.win) {
+        if (pickGame(m, Number(b.closest('.game').dataset.i), Number(b.dataset.win))) saved();
       } else if (b.dataset.game) {
+        const next = m.games[(m.p1Score || 0) + (m.p2Score || 0)];
+        if (next) next.win = Number(b.dataset.game);
         setScore(m, (m.p1Score || 0) + (b.dataset.game === '1' ? 1 : 0), (m.p2Score || 0) + (b.dataset.game === '2' ? 1 : 0));
         saved();
       } else if (b.dataset.act === 'back') {
         setScore(m, null, null);
+        setWins(m, [0, 0, 0]);
         commit('Skor 0 - 0 oldu.');
       } else if (b.dataset.act === 'start') {
         startMatch(m);
@@ -1872,16 +2106,20 @@
     // Alan değişince liste yeniden çizilmez; yoksa yazarken odak kaybolur.
     $('adminMatches').addEventListener('change', (e) => {
       const m = matchOf(e);
-      const f = e.target.dataset.field;
-      if (!m || !f) return;
+      const { field: f, gameField } = e.target.dataset;
+      if (!m || !(f || gameField)) return;
       const val = e.target.value.trim();
-      if (f === 'round') {
+      if (gameField) {
+        m.games[Number(e.target.closest('.game').dataset.i)][gameField] = val;
+        derive(m);
+      } else      if (f === 'round') {
         m.round = Math.max(1, Math.floor(num(val, 1)));
         e.target.value = m.round;
       } else m[f] = val;
       save();
       renderSite();
       renderAdminPoints();
+      renderSeasonNotice();
     });
     $('addMatchForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -2018,6 +2256,17 @@
       state.archive = state.archive.filter((x) => x !== a);
       commit('Sezon arşivden silindi.');
     });
+    $('seasonNotice').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-over]');
+      if (!b) return;
+      const on = b.dataset.over === '1';
+      if (on && !confirm(`Şampiyon ${seasonEnd().champion.p.name} olarak herkese açıklansın mı? Sitesi açık olan herkeste kutlama oynar.`)) return;
+      state.settings.seasonOver = on;
+      commit(on ? 'Sezon bitişi yayınlandı.' : 'Sezon bitişi yayından kaldırıldı.');
+      if (!on || !(await saving)) return;
+      $('adminDialog').close();
+      celebrate();
+    });
     $('lookPick').addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b || b.dataset.look === state.settings.look) return;
@@ -2026,7 +2275,7 @@
     });
     $('resetScoresBtn').addEventListener('click', () => {
       if (!confirm('Bütün sonuçlar ve elle düzeltmeler silinsin mi? Fikstür kalır.')) return;
-      state.matches.forEach((m) => Object.assign(m, { winnerId: null, startedAt: 0, p1Score: null, p2Score: null, method: '', p1Champ: '', p2Champ: '' }));
+      state.matches.forEach((m) => Object.assign(m, { winnerId: null, startedAt: 0, p1Score: null, p2Score: null, method: '', p1Champ: '', p2Champ: '', games: readGames({ games: [] }) }));
       clearAdjust();
       commit('Sonuçlar sıfırlandı.');
     });

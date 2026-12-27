@@ -20,9 +20,6 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="theme-color" content="#15131c" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2315131c'/%3E%3Cpath d='M6 17c0-7 6-11 12-10s9 7 7 12-9 7-14 5-6-5-4-9' fill='none' stroke='%23ffe04a' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;1,700;1,800&family=Barlow:wght@400;500;600;700&family=Caveat:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -80,7 +77,7 @@
           <select id="playerFilter" class="input" aria-label="Oyuncuya göre filtrele"></select>
         </div>
       </div>
-      <p class="fixture-tip">Bir maça dokun, VS ekranı açılsın.</p>
+      <p class="fixture-tip">Skora dokun, VS ekranı açılsın. Biten maçın üstüne gel ya da dokun, maç maç sonuçlar açılsın.</p>
       <div id="fixtures"></div>
     </section>
 
@@ -204,9 +201,10 @@
       <button type="button" class="btn btn-quiet admin-close" data-close>Paneli kapat</button>
 
       <div class="admin-body">
+        <div id="seasonNotice" class="season-notice" hidden></div>
         <div class="tab" id="tab-matches">
           <div class="admin-sub"><h3>Sonuç gir</h3><span id="adminMatchCount"></span></div>
-          <p class="note">Maç saati gelince "Maçı başlat"a bas, sonra her oyunu kimin aldığını seç. Biten maçın sonucunu doğrudan da girebilirsin: soldaki sayı soldaki oyuncunun. Yanlış girdiysen aynı sonuca tekrar bas, silinir.</p>
+          <p class="note">Maç saati gelince "Maçı başlat"a bas, sonra her oyunu kimin aldığını seç. Biten maçın sonucunu doğrudan da girebilirsin: soldaki sayı soldaki oyuncunun. Şampiyonları her maç için ayrı yazabilirsin. Yanlış girdiysen aynı sonuca tekrar bas, silinir.</p>
           <div class="segmented" id="adminFilter" role="group" aria-label="Maç filtresi">
             <button type="button" data-filter="pending" aria-pressed="true">Sonuç bekleyen</button>
             <button type="button" data-filter="completed" aria-pressed="false">Biten</button>
@@ -309,10 +307,10 @@
             </div>
           </div>
           <form id="archiveForm" class="admin-block">
-            <h3>Sezonu bitir</h3>
+            <h3>Yeni sezona geç</h3>
             <p class="note">Şampiyon, puan durumu ve bütün sonuçlar "Sezonlar" sayfasına taşınır. Oyuncular kalır, fikstür ve puanlar yeni sezon için boşalır.</p>
             <label class="field"><span>Yeni sezonun adı</span><input type="text" id="nextSeason" class="input" maxlength="40" required /></label>
-            <button type="submit" class="btn btn-main">Sezonu bitir ve arşivle</button>
+            <button type="submit" class="btn btn-main">Arşivle ve yeni sezona geç</button>
             <div id="adminSeasons" class="admin-list"></div>
           </form>
           <div class="admin-block">
@@ -336,6 +334,7 @@
   </dialog>
 
   <datalist id="championList"></datalist>
+  <div id="sweep" class="sweep" role="status" popover="manual"></div>
   <div id="toast" class="toast" role="status" popover="manual"></div>
 
   <script src="champions.js"></script>
