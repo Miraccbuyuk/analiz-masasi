@@ -7,6 +7,9 @@
   const SUPABASE_KEY = 'sb_publishable_30kKCBnQbJWpMfmnj4zQ8w_ZhYC1PVR';
 
   const SESSION_KEY = 'analiz_masasi_session';
+  // Adresin sonunda ?tanitim varsa site örnek ligle açılır. Veritabanına hiç bağlanmaz, değişiklikler bu sekmede kalır.
+  const DEMO = new URLSearchParams(location.search).has('tanitim') && Boolean(window.demoLeague);
+  const DEMO_KEY = 'analiz_masasi_tanitim';
   const COLORS = ['#c8aa6e', '#4fc9bd', '#7ba9f5', '#ee86b7', '#a78bfa', '#5bcb99', '#f59a55', '#f27c7c'];
   const METHODS = ['', 'İlk Kan', '100 Minyon', 'İlk Kule', 'Hükmen'];
   const LOOKS = ['', 'yilbasi', 'kirmizi']; // site temaları; boş olan varsayılan
@@ -116,6 +119,11 @@
       lossPoints: num(s.lossPoints, 0),
       featuredId: String(s.featuredId || ''),
       seasonOver: s.seasonOver === true, // moderatör sezon bitişini yayınladı
+      // Moderatörün seçtiği ses paketi ve tek tek değiştirdiği sesler.
+      sounds: {
+        pack: SES.PACKS[s.sounds?.pack] ? s.sounds.pack : 'arena',
+        own: Object.fromEntries(Object.keys(SES.EVENTS).filter((k) => SES.choices(k).some(([id]) => id === s.sounds?.own?.[k])).map((k) => [k, s.sounds.own[k]])),
+      },
       look: LOOKS.includes(s.look) ? s.look : '',
       event: {
         title: String(s.event?.title || ''),
@@ -168,11 +176,16 @@
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
     del(k) { try { localStorage.removeItem(k); } catch { /* depolama kapalı */ } },
+    // Sekme kapanınca silinen kayıt, yalnızca tanıtım modu kullanır.
+    tabGet(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+    tabSet(k, v) { try { sessionStorage.setItem(k, v); } catch { /* depolama kapalı */ } },
+    tabDel(k) { try { sessionStorage.removeItem(k); } catch { /* depolama kapalı */ } },
   };
   const tryParse = (text) => { try { return text ? normalize(JSON.parse(text)) : null; } catch { return null; } };
 
   /* ---------- Veritabanı ---------- */
   async function api(path, { token, ...opts } = {}) {
+    if (DEMO) throw new Error('Tanıtım modu veritabanına bağlanmaz');
     // Okumada anahtar adrese yazılır: özel başlık olmayınca tarayıcı ek izin isteği göndermez, site hızlı açılır.
     const read = !opts.method;
     const res = await fetch(SUPABASE_URL + path + (read ? `&apikey=${SUPABASE_KEY}` : ''), {
@@ -186,7 +199,7 @@
     return body;
   }
 
-  const getSession = () => { try { return JSON.parse(store.get(SESSION_KEY)); } catch { return null; } };
+  const getSession = () => { if (DEMO) return { token: '', until: Infinity }; try { return JSON.parse(store.get(SESSION_KEY)); } catch { return null; } };
   function setSession(d) {
     store.set(SESSION_KEY, JSON.stringify({ token: d.access_token, refresh: d.refresh_token, until: Date.now() + (d.expires_in - 60) * 1000 }));
     syncPen();
@@ -210,6 +223,11 @@
 
   // Güncel durumu alır; değiştiyse true döner.
   async function pull() {
+    if (DEMO) {
+      if (state) return false;
+      state = tryParse(store.tabGet(DEMO_KEY)) || normalize(window.demoLeague());
+      return true;
+    }
     const at = edits;
     const rows = await api('/rest/v1/turnuva?id=eq.1&select=data');
     if (!rows.length) throw new Error('Kayıt satırı yok');
@@ -240,6 +258,12 @@
     return saving;
   }
   async function flush() {
+    if (DEMO) {
+      dirty = false;
+      store.tabSet(DEMO_KEY, JSON.stringify(state));
+      setStatus('Tanıtım modu: değişiklik sadece bu sekmede, gerçek lig aynı.');
+      return true;
+    }
     setStatus('Kaydediliyor...');
     try {
       while (dirty) {
@@ -764,105 +788,13 @@
     document.querySelector('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
   }
 
-  /* ---------- Ses efektleri: dosya yok, tarayıcı üretir ---------- */
+  /* ---------- Ses efektleri (sesler sounds.js içinde) ---------- */
   const SOUND_KEY = 'analiz_masasi_ses';
   let soundOn = store.get(SOUND_KEY) !== '0'; // kapatılmadıkça açık
-  let audio;
-  let bus;
-  async function play(name, arg) {
-    if (!soundOn || !window.AudioContext) return;
-    try {
-      if (!audio) {
-        audio = new AudioContext();
-        bus = audio.createGain();
-        bus.gain.value = 0.4;
-        bus.connect(audio.createDynamicsCompressor()).connect(audio.destination);
-      }
-      // Tarayıcı, ziyaretçi sayfaya dokunmadan sese izin vermez. Geç kalan ses hiç çalmaz.
-      if (audio.state !== 'running') await Promise.race([audio.resume(), new Promise((done) => { setTimeout(done, 200); })]);
-      if (audio.state !== 'running') return;
-      SOUNDS[name](audio.currentTime + 0.01, bus, arg);
-    } catch { /* ses çalınamazsa site sessiz devam eder */ }
-  }
-  function fade(out, at, dur, peak, attack = 0.01) {
-    const g = audio.createGain();
-    g.gain.setValueAtTime(0.0001, at);
-    g.gain.exponentialRampToValueAtTime(peak, at + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-    g.connect(out);
-    return g;
-  }
-  function tone(out, at, from, to, dur, peak, type = 'sine', attack) {
-    const o = audio.createOscillator();
-    o.type = type;
-    o.frequency.setValueAtTime(from, at);
-    o.frequency.exponentialRampToValueAtTime(to, at + dur);
-    o.connect(fade(out, at, dur, peak, attack));
-    o.start(at); o.stop(at + dur);
-  }
-  function hiss(out, at, from, to, dur, peak, attack) {
-    const buf = audio.createBuffer(1, Math.ceil(audio.sampleRate * dur), audio.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    const n = audio.createBufferSource();
-    n.buffer = buf;
-    const f = audio.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.setValueAtTime(from, at);
-    f.frequency.exponentialRampToValueAtTime(to, at + dur);
-    n.connect(f).connect(fade(out, at, dur, peak, attack));
-    n.start(at);
-  }
-  const SOUNDS = {
-    on: (t, o) => { tone(o, t, 660, 660, 0.12, 0.3); tone(o, t + 0.1, 990, 990, 0.2, 0.3); },
-    // Çarpışma anı, VS animasyonundaki 0,42 saniyeye denk gelir.
-    vs: (t, o) => {
-      hiss(o, t, 300, 2600, 0.42, 0.5, 0.36);
-      const hit = t + 0.42;
-      tone(o, hit, 150, 36, 0.9, 1);
-      hiss(o, hit, 1800, 200, 0.4, 0.9);
-      [523, 787, 1180, 1710].forEach((f) => tone(o, hit, f, f * 0.98, 0.7, 0.09, 'triangle'));
-    },
-    // Tanıtımda sahne değişimi: savrulma ve davul.
-    enter: (t, o) => { hiss(o, t, 500, 3000, 0.3, 0.35, 0.22); tone(o, t + 0.24, 130, 48, 0.45, 0.8); hiss(o, t + 0.24, 900, 250, 0.12, 0.4); },
-    finale: (t, o) => {
-      [0, 0.18, 0.36].forEach((d) => { tone(o, t + d, 120, 60, 0.2, 0.6); hiss(o, t + d, 900, 300, 0.1, 0.3); });
-      tone(o, t + 0.6, 140, 32, 1.4, 1);
-      hiss(o, t + 0.6, 2500, 300, 0.9, 0.7);
-      [196, 294, 392, 587].forEach((f) => tone(o, t + 0.6, f, f, 1.6, 0.1, 'sawtooth', 0.04));
-    },
-    alert: (t, o) => {
-      hiss(o, t, 400, 3500, 0.45, 0.4, 0.38);
-      [0.45, 0.7].forEach((d) => { tone(o, t + d, 110, 45, 0.5, 0.9); [330, 494].forEach((f) => tone(o, t + d, f, f, 0.35, 0.12, 'sawtooth', 0.02)); });
-    },
-    tick: (t, o) => tone(o, t, 1250, 1000, 0.07, 0.35, 'square'),
-    gong: (t, o) => [98, 147, 233, 311, 417].forEach((f, i) => tone(o, t, f, f * 0.985, 3 - i * 0.4, 0.4 / (i + 1))),
-    result: (t, o) => [[0, 587], [0.13, 784], [0.26, 1175]].forEach(([d, f]) => tone(o, t + d, f, f, 0.45, 0.28, 'triangle')),
-    // Her oyuncunun melodisi kimliğinden türetilir, hep aynı kalır.
-    player: (t, o, p) => {
-      let seed = 7;
-      for (const c of p.id + p.name) seed = (Math.imul(seed, 31) + c.charCodeAt(0)) >>> 0;
-      const pick = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor((seed / 2 ** 32) * n); };
-      const root = 262 * 2 ** (pick(8) / 12);
-      const wave = ['triangle', 'square', 'sawtooth'][pick(3)];
-      const gain = wave === 'triangle' ? 0.35 : 0.13;
-      let at = t;
-      for (let i = 0; i < 5; i++) {
-        const f = root * 2 ** ([0, 3, 5, 7, 10, 12, 15][pick(7)] / 12);
-        const len = i === 4 ? 0.45 : [0.11, 0.17][pick(2)];
-        tone(o, at, f, f, len + 0.08, gain, wave);
-        at += len;
-      }
-    },
-    pen: (t, o) => hiss(o, t, 2600 + Math.random() * 900, 3400, 0.09, 0.14, 0.02),
-    erase: (t, o) => [0, 0.12, 0.24].forEach((d, i) => hiss(o, t + d, i % 2 ? 1500 : 900, i % 2 ? 900 : 1500, 0.13, 0.35, 0.04)),
-    champion: (t, o) => {
-      [[0, 392], [0.16, 392], [0.32, 392], [0.48, 523]].forEach(([d, f]) => { tone(o, t + d, f, f, 0.3, 0.16, 'sawtooth', 0.03); tone(o, t + d, f / 2, f / 2, 0.3, 0.2, 'triangle', 0.03); });
-      [262, 523, 659, 784, 1047].forEach((f) => tone(o, t + 0.8, f, f, 2.4, 0.11, 'sawtooth', 0.05));
-      hiss(o, t + 0.8, 5000, 8000, 1.8, 0.25);
-      [1568, 2093, 2637, 3136].forEach((f, i) => tone(o, t + 1.1 + i * 0.13, f, f, 0.6, 0.08));
-    },
-  };
+  const packOf = (name) => state.settings.sounds.own[name] || state.settings.sounds.pack;
+  const play = (name, arg) => { if (soundOn) SES.play(name, packOf(name), arg); };
+  // Panelde dinleme, ziyaretçi sesi kapalı olsa da çalar.
+  const listen = (name, pack) => SES.play(name, pack, state.players[0] || { id: 'deneme', name: 'Deneme' });
   function renderSound() {
     const b = $('soundBtn');
     b.setAttribute('aria-pressed', soundOn);
@@ -928,7 +860,7 @@
     tick();
     play('vs');
     // Çarpışmanın ardından kazananın melodisi duyulur.
-    if (m.winnerId) setTimeout(() => { if (run === vsRun && $('vsDialog').open) play('player', player(m.winnerId)); }, 1100);
+    if (m.winnerId) setTimeout(() => { if (run === vsRun && $('vsDialog').open) play('player', player(m.winnerId)); }, 1500);
   }
 
   /* ---------- Analiz kalemi (yalnızca moderatör) ---------- */
@@ -1261,7 +1193,7 @@
   }
 
   /* ---------- Lig başlayana kadar oynayan tanıtım ---------- */
-  const firstMatch = () => state.matches.filter((m) => m.date).sort((a, b) => time(a) - time(b))[0];
+  const firstMatch = () => state.matches.filter((m) => m.date && !m.winnerId).sort((a, b) => time(a) - time(b))[0];
   function preseason() {
     const first = firstMatch();
     return state.players.length > 1 && state.matches.length > 0 && !state.matches.some((m) => m.winnerId || m.startedAt) && (!first || time(first) > Date.now());
@@ -1738,7 +1670,24 @@
         : `<div><h3>Sezon bitti</h3><p>Birinci ${esc(c.p.name)}, ${c.points} puan, averaj ${signed(c.diff)}. Sen yayınlayana kadar sitede şampiyon açıklanmaz.</p></div><button type="button" class="btn btn-main" data-over="1">Sezon bitişini yayınla</button>`;
   }
 
+  function renderSoundAdmin() {
+    const { pack, own } = state.settings.sounds;
+    const packs = Object.entries(SES.PACKS);
+    if (!$('packPick').children.length) {
+      $('packPick').innerHTML = packs.map(([id, p]) => `<button type="button" data-pack="${id}"><b>${p.name}</b><small>${p.about}</small></button>`).join('');
+      $('soundList').innerHTML = Object.entries(SES.EVENTS).map(([k, label]) => `<li><label for="snd-${k}">${label}</label>
+        <select class="input" id="snd-${k}" data-sound="${k}"><option value="">Pakettekini kullan</option>${SES.choices(k).map(([id, name]) => `<option value="${id}">${name}</option>`).join('')}</select>
+        <button type="button" class="btn btn-quiet" data-listen="${k}" aria-label="${label} sesini dinle">Dinle</button></li>`).join('');
+    }
+    $('packPick').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.pack === pack));
+    $('soundList').querySelectorAll('select').forEach((x) => { x.value = own[x.dataset.sound] || ''; });
+    const n = Object.keys(own).length;
+    $('ownCount').textContent = n ? `${n} ses ayrıca seçildi` : '';
+    $('ownClear').hidden = !n;
+  }
+
   function renderAdmin() {
+    renderSoundAdmin();
     renderSeasonNotice();
     renderAdminMatches();
     renderAdminPoints();
@@ -1787,7 +1736,7 @@
       // Eski bir kopyanın üstüne yazmamak için panel hep güncel veriyle açılır.
       await getToken();
       if (dirty) save();
-      else { await pull(); setStatus('Yaptığın her değişiklik anında kaydedilir ve herkese görünür.'); }
+      else { await pull(); setStatus(DEMO ? 'Tanıtım modu: istediğini dene, gerçek lig etkilenmez.' : 'Yaptığın her değişiklik anında kaydedilir ve herkese görünür.'); }
       renderSite();
       renderAdmin();
       if (!$('adminDialog').open) $('adminDialog').showModal();
@@ -1900,33 +1849,162 @@
     slideTables();
   }
 
+  // Açık duran sayfada yeni gelen değişikliği gösterir: maç başlangıcı, canlı skor, sonuç ya da şampiyon.
+  const snapshot = () => ({ over: Boolean(publicEnd()), before: new Map(pending().map((m) => [m.id, { ...m }])) });
+  function react({ over, before }) {
+    const fresh = state.matches.filter((m) => m.winnerId && before.has(m.id));
+    const started = state.matches.find((m) => isLive(m) && before.has(m.id) && before.get(m.id).startedAt !== m.startedAt);
+    const scored = state.matches.find((m) => isLive(m) && before.get(m.id)?.startedAt === m.startedAt && liveScore(before.get(m.id)) !== liveScore(m));
+    if (started) { announce(started); return; }
+    if (!over && !offline && publicEnd()) { celebrate(); return; }
+    if (fresh.length === 1 && fresh[0].startedAt) { showWinner(fresh[0]); return; }
+    if (fresh.length) {
+      play('result');
+      toast(fresh.length > 1 ? `${fresh.length} yeni sonuç geldi.` : `Yeni sonuç: ${player(fresh[0].winnerId).name} kazandı.`);
+    } else if (scored) {
+      toast(`Canlı skor: ${player(scored.p1Id).name} ${liveScore(scored)} ${player(scored.p2Id).name}`);
+      sweep(scored);
+    }
+    autoShow();
+  }
+
+  /* ---------- Tanıtım modu ---------- */
+  function demoReset() {
+    state = normalize(window.demoLeague());
+    save();
+    renderSite();
+    if ($('adminDialog').open) { resetPlayerForm(); renderAdmin(); }
+  }
+  // Ziyaretçinin ekranında ne oluyorsa aynısı oynar.
+  function demoChange(change) {
+    const was = snapshot();
+    change();
+    save();
+    renderSite();
+    react(was);
+  }
+  // Oyunları sırayla kimin aldığını yazar: '121' ilk ve son oyunu soldaki aldı demek.
+  function demoGames(m, wins) {
+    const [a, b] = [player(m.p1Id).main, player(m.p2Id).main];
+    m.games = [0, 1, 2].map((i) => (wins[i] ? { win: Number(wins[i]), p1Champ: a, p2Champ: b, method: METHODS[i + 1] } : { win: 0, p1Champ: '', p2Champ: '', method: '' }));
+    const won = (side) => wins.split(side).length - 1;
+    if (wins) setScore(m, won('1'), won('2')); else setScore(m, null, null);
+    derive(m);
+  }
+  const go = (hash) => { if ((location.hash || '#/') === hash) route(); else location.hash = hash; };
+  function demoNext() {
+    const m = featured();
+    if (!m) toast('Oynanacak maç kalmadı. "Baştan başlat" ile sezonun ortasına dön.');
+    return m;
+  }
+  function demoStart() {
+    const m = demoNext();
+    if (!m) return;
+    if (isLive(m)) playMatch(m); else demoChange(() => { m.startedAt = Date.now(); });
+  }
+  function demoScore(wins) {
+    const m = demoNext();
+    if (!m) return;
+    if (!isLive(m)) { m.startedAt = Date.now(); firstLook(m); }
+    demoGames(m, wins.slice(0, -1));
+    demoChange(() => demoGames(m, wins));
+  }
+  function demoCountdown() {
+    const m = demoNext();
+    if (!m) return;
+    m.startedAt = 0;
+    demoGames(m, '');
+    const d = new Date(Date.now() + 13e3);
+    m.date = `${toLocal(d)}:${pad(d.getSeconds())}`;
+    state.settings.featuredId = m.id;
+    save();
+    renderSite();
+  }
+  function demoSeasonEnd() {
+    if (publicEnd()?.champion) { playChampion(); return; }
+    const top = table()[0].p.id;
+    demoChange(() => {
+      pending().forEach((m) => demoGames(m, m.p1Id === top ? '11' : m.p2Id === top ? '22' : '121'));
+      state.settings.seasonOver = true;
+    });
+    if (!publicEnd()) toast('Zirvede eşitlik var. "Baştan başlat" deyip tekrar dene.');
+  }
+  function demoLook(look) { state.settings.look = look; save(); renderSite(); }
+
+  // [başlık, [[ad, açıklama, sayfa, iş]]]
+  const DEMO_STEPS = [
+    ['Maç günü', [
+      ['Oyuncu tanıtımı', 'Lig başlamadan siteye girene oynar', '', playIntro],
+      ['VS ekranı', 'Fikstürde skora dokununca açılır', '', () => openVs(featured() || finished()[0])],
+      ['Son 10 saniye', 'Geri sayım, tik tak ve gong', '#/', demoCountdown],
+      ['Maç başlıyor', 'Moderatör başlatınca herkeste oynar', '#/', demoStart],
+      ['Maç sayısı', 'Skor 1 - 0 olur, uyarı bandı geçer', '#/', () => demoScore('1')],
+      ['Son oyun', 'Skor 1 - 1 olur, her şey son oyuna kalır', '#/', () => demoScore('12')],
+      ['Kazanan ekranı', 'Maç 2 - 1 biter, tablo değişir', '#/', () => demoScore('121')],
+      ['Şampiyon kutlaması', 'Kalan maçlar biter, sezon yayınlanır', '#/', demoSeasonEnd],
+    ]],
+    ['Sayfalar', [
+      ['Haftanın olayı', 'Moderatörün yazdığı haber', '#/', () => setTimeout(() => $('event').scrollIntoView({ block: 'center' }), 100)],
+      ['Fikstür', 'Biten maça dokun, oyun oyun açılır', '#/fikstur'],
+      ['Puan durumu', 'Averajın hangi maçtan geldiği altında', '#/puan-durumu'],
+      ['Oyuncu analizi', 'Form, rozetler, kendi rengi ve melodisi', '#/oyuncu/ornek5'],
+      ['Karşılaştırma', 'İki oyuncu yan yana', '#/karsilastir/ornek0/ornek3'],
+      ['İstatistikler', 'Ligin rekorları', '#/istatistikler'],
+      ['Eski sezonlar', 'Geçmiş şampiyonlar', '#/sezonlar'],
+      ['Paylaşım kartı', 'WhatsApp için hazır görsel', '', () => { const m = finished()[0] || featured(); if (m) openCard(m); }],
+    ]],
+    ['Moderatör ve görünüm', [
+      ['Moderatör paneli', 'Skor, fikstür, oyuncular, sesler', '', openAdmin],
+      ['Analiz kalemi', 'Ekranın üstüne çizim yapar', '#/', () => setTimeout(() => $('penOpen').click(), 100)],
+      ['Yeşil yılbaşı', 'Site teması', '#/', () => demoLook('yilbasi')],
+      ['Kırmızı yılbaşı', 'Site teması', '#/', () => demoLook('kirmizi')],
+      ['Varsayılan tema', 'Temayı geri alır', '#/', () => demoLook('')],
+    ]],
+  ];
+  const demoUrl = () => `${location.origin}${location.pathname}?tanitim`;
+  function bindDemo() {
+    $('demoOpen').addEventListener('click', () => { store.tabDel(DEMO_KEY); location.href = demoUrl(); });
+    $('demoCopy').addEventListener('click', () => {
+      navigator.clipboard.writeText(demoUrl()).then(() => toast('Tanıtım linki kopyalandı.'), () => toast(demoUrl()));
+    });
+    if (!DEMO) return;
+    const leave = () => { store.tabDel(DEMO_KEY); location.href = location.pathname; };
+    const restart = () => {
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+      demoReset();
+      go('#/');
+      toast('Örnek lig sezonun ortasına döndü.');
+    };
+    $('demoBar').hidden = false;
+    $('demoOff').hidden = true;
+    $('demoOn').hidden = false;
+    $('logoutBtn').hidden = true;
+    ['demoExit', 'demoExit2'].forEach((id) => $(id).addEventListener('click', leave));
+    ['demoRestart', 'demoRestart2'].forEach((id) => $(id).addEventListener('click', restart));
+    $('demoShow').addEventListener('click', () => $('demoDialog').showModal());
+    $('demoSteps').innerHTML = DEMO_STEPS.map(([title, steps], i) => `<section><h3>${title}</h3><div class="pack-pick">${steps.map(([name, about], k) => `<button type="button" data-step="${i}-${k}"><b>${name}</b><small>${about}</small></button>`).join('')}</div></section>`).join('');
+    $('demoSteps').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-step]');
+      if (!b) return;
+      const [i, k] = b.dataset.step.split('-');
+      const [, , hash, run] = DEMO_STEPS[i][1][k];
+      $('demoDialog').close();
+      if (hash) go(hash);
+      run?.();
+    });
+  }
+
   function bind() {
     window.addEventListener('hashchange', route);
     // Açık duran sayfalar da yeni sonuçları görsün.
     const sync = async () => {
       if (document.hidden || dirty || saving) return;
       try {
-        const wasOver = Boolean(publicEnd());
-        const before = new Map(pending().map((m) => [m.id, m]));
+        const was = snapshot();
         if (await pull()) {
           renderSite();
           if ($('adminDialog').open) renderAdmin();
-          else {
-            const fresh = state.matches.filter((m) => m.winnerId && before.has(m.id));
-            const started = state.matches.find((m) => isLive(m) && before.has(m.id) && before.get(m.id).startedAt !== m.startedAt);
-            const scored = state.matches.find((m) => isLive(m) && before.get(m.id)?.startedAt === m.startedAt && liveScore(before.get(m.id)) !== liveScore(m));
-            if (started) { announce(started); return; }
-            if (!wasOver && !offline && publicEnd()) { celebrate(); return; }
-            if (fresh.length === 1 && fresh[0].startedAt) { showWinner(fresh[0]); return; }
-            if (fresh.length) {
-              play('result');
-              toast(fresh.length > 1 ? `${fresh.length} yeni sonuç geldi.` : `Yeni sonuç: ${player(fresh[0].winnerId).name} kazandı.`);
-            } else if (scored) {
-              toast(`Canlı skor: ${player(scored.p1Id).name} ${liveScore(scored)} ${player(scored.p2Id).name}`);
-              sweep(scored);
-            }
-            autoShow();
-          }
+          else react(was);
         }
       } catch { /* bir sonraki denemede alınır */ }
     };
@@ -1972,6 +2050,7 @@
       $('vsStage').innerHTML = '';
     });
     bindPen();
+    bindDemo();
     renderSound();
     $('soundBtn').addEventListener('click', () => {
       soundOn = !soundOn;
@@ -2269,6 +2348,31 @@
       $('adminDialog').close();
       celebrate();
     });
+    $('packPick').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pack]');
+      if (!b) return;
+      const { sounds } = state.settings;
+      listen('vs', b.dataset.pack);
+      if (b.dataset.pack === sounds.pack) return;
+      sounds.pack = b.dataset.pack;
+      commit(`${SES.PACKS[sounds.pack].name} ses paketi yayında.`);
+    });
+    $('soundList').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-listen]');
+      if (b) listen(b.dataset.listen, packOf(b.dataset.listen));
+    });
+    $('soundList').addEventListener('change', (e) => {
+      const k = e.target.dataset.sound;
+      if (e.target.value) state.settings.sounds.own[k] = e.target.value; else delete state.settings.sounds.own[k];
+      // Kayıttaki sıra sabit kalsın, yoksa veri değişmiş sanılır.
+      state = normalize(state);
+      listen(k, packOf(k));
+      commit(`${SES.EVENTS[k]} sesi değişti.`);
+    });
+    $('ownClear').addEventListener('click', () => {
+      state.settings.sounds.own = {};
+      commit('Bütün sesler pakete döndü.');
+    });
     $('lookPick').addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b || b.dataset.look === state.settings.look) return;
@@ -2303,7 +2407,7 @@
     /* Yedek */
     $('exportBtn').addEventListener('click', () => {
       const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
-      Object.assign(document.createElement('a'), { href: url, download: 'analiz-masasi-yedek.json' }).click();
+      Object.assign(document.createElement('a'), { href: url, download: DEMO ? 'analiz-masasi-tanitim.json' : 'analiz-masasi-yedek.json' }).click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast('Yedek indirildi.');
     });

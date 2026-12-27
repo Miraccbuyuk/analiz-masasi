@@ -25,6 +25,13 @@
 </head>
 <body>
   <header class="topbar">
+    <div id="demoBar" class="demo-bar" hidden>
+      <div class="wrap">
+        <p><b>Tanıtım modu</b> <span>Oyuncular ve sonuçlar örnektir, gerçek lig etkilenmez.</span></p>
+        <button type="button" id="demoShow">Özellikleri göster</button>
+        <button type="button" id="demoExit">Çık</button>
+      </div>
+    </div>
     <div class="wrap topbar-inner">
       <a href="#/" class="brand">
         <span id="navTitle">ANALİZ MASASI</span>
@@ -172,6 +179,18 @@
     </div>
   </dialog>
 
+  <!-- Tanıtım modunun kumandası -->
+  <dialog id="demoDialog" class="demo-dialog" aria-labelledby="demoTitle">
+    <div class="demo-head">
+      <h2 id="demoTitle">Özellikleri göster</h2>
+      <div class="actions">
+        <button type="button" id="demoRestart" class="btn btn-quiet">Baştan başlat</button>
+        <button type="button" class="btn btn-quiet" data-close>Kapat</button>
+      </div>
+    </div>
+    <div id="demoSteps" class="demo-steps"></div>
+  </dialog>
+
   <!-- Moderatör girişi -->
   <dialog id="loginDialog" class="pin-dialog" aria-labelledby="loginTitle">
     <form id="loginForm">
@@ -308,6 +327,28 @@
               <button type="button" data-look="kirmizi" aria-pressed="false"><i></i>Kırmızı yılbaşı</button>
             </div>
           </div>
+          <div class="admin-block">
+            <h3>Ses efektleri</h3>
+            <p class="note">Pakete tıklayınca örnek ses çalar ve seçimin herkes için geçerli olur.</p>
+            <div id="packPick" class="pack-pick" role="group" aria-label="Ses paketi"></div>
+            <details class="sound-own"><summary>Sesleri tek tek seç ve dinle <span id="ownCount"></span></summary>
+              <ul id="soundList"></ul>
+              <button type="button" id="ownClear" class="btn btn-quiet" hidden>Hepsini pakete döndür</button>
+            </details>
+          </div>
+          <div class="admin-block">
+            <h3>Tanıtım modu</h3>
+            <div id="demoOff" class="demo-set">
+              <p class="note">Siteyi arkadaşlarına göstermek için sezonun ortasında örnek bir lig açar: 8 oyuncu, sonuçlar, rozetler, eski sezon. Gerçek ligine dokunmaz, çıkınca kendi ligin aynen durur.</p>
+              <button type="button" id="demoOpen" class="btn btn-main">Tanıtım modunu aç</button>
+              <button type="button" id="demoCopy" class="btn btn-quiet">Tanıtım linkini kopyala</button>
+            </div>
+            <div id="demoOn" class="demo-set" hidden>
+              <p class="note">Şu an örnek ligdesin. Burada ne yaparsan yap gerçek lig değişmez.</p>
+              <button type="button" id="demoRestart2" class="btn btn-quiet">Baştan başlat</button>
+              <button type="button" id="demoExit2" class="btn btn-main">Gerçek lige dön</button>
+            </div>
+          </div>
           <form id="archiveForm" class="admin-block">
             <h3>Yeni sezona geç</h3>
             <p class="note">Şampiyon, puan durumu ve bütün sonuçlar "Sezonlar" sayfasına taşınır. Oyuncular kalır, fikstür ve puanlar yeni sezon için boşalır.</p>
@@ -340,6 +381,8 @@
   <div id="toast" class="toast" role="status" popover="manual"></div>
 
   <script src="champions.js"></script>
+  <script src="sounds.js"></script>
+  <script src="demo.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
